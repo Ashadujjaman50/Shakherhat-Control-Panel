@@ -1,0 +1,14 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+*.sqlite
+*.sqlite3
+pathao_logs.sqlite*
+*.sql
+.antigravity/
+API guide _ Merchant Dashboard _ Steadfast Courier Limited.pdf

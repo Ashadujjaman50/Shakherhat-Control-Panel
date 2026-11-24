@@ -1,0 +1,34 @@
+import mysql from 'mysql2/promise';
+import dotenv from 'dotenv';
+
+dotenv.config();
+
+const pool = mysql.createPool({
+  host: process.env.DB_HOST,
+  port: process.env.DB_PORT ? parseInt(process.env.DB_PORT, 10) : 3306,
+  user: process.env.DB_USERNAME,
+  password: process.env.DB_PASSWORD,
+  database: process.env.DB_DATABASE,
+  waitForConnections: true,
+  connectionLimit: 10,
+  queueLimit: 0,
+});
+
+/**
+ * Verifies MySQL connectivity without creating or altering any tables.
+ * Strict project rule: never create new tables in MySQL; only write to `products`, `orders`, and `order_details`.
+ */
+export async function initDb() {
+  try {
+    const connection = await pool.getConnection();
+    try {
+      await connection.ping();
+    } finally {
+      connection.release();
+    }
+  } catch (error: any) {
+    console.warn('MySQL database initialization notice:', error.message || error);
+  }
+}
+
+export default pool;
