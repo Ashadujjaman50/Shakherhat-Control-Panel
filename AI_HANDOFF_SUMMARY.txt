@@ -1,0 +1,183 @@
+================================================================================
+PROJECT HANDOFF & SESSION HISTORY SUMMARY
+Project: Shakherhat Control Panel (LogisticsPro COMS)
+Workspace: d:\Node JS\LogisticsPro-COMS
+GitHub Repo: https://github.com/Ashadujjaman50/Shakherhat-Control-Panel.git (branch: main)
+Last Pushed Commit: b1ac981
+================================================================================
+
+PURPOSE OF THIS FILE:
+You can paste or attach this file to any AI assistant / LLM so it immediately
+understands all user requirements, strict database constraints, completed work,
+exact file structure, API endpoints, and next-step opportunities.
+
+--------------------------------------------------------------------------------
+1. STRICT DATABASE & ARCHITECTURE CONSTRAINTS (CRITICAL FOR ANY AI)
+--------------------------------------------------------------------------------
+This app runs alongside an existing Laravel "Active eCommerce CMS" MySQL database
+(`shakherhat_shop`). Every future change MUST obey these rules:
+
+1. ZERO NEW TABLES IN MYSQL:
+   - Do NOT create, alter, or drop any tables in MySQL (`shakherhat_shop`).
+   - `src/server/db.ts` only runs `connection.ping()` on startup.
+
+2. MYSQL WRITES LIMITED TO 3 TABLES ONLY:
+   - ONLY `products`, `orders`, and `order_details` may be written to
+     (INSERT / UPDATE / DELETE) in MySQL.
+   - All other MySQL tables (`users`, `addresses`, `categories`, `brands`,
+     `product_stocks`, `uploads`, `combined_orders`, etc.) are READ-ONLY.
+   - Note on variants: Because `product_stocks` is read-only under this rule,
+     stock edits update `products.current_stock` in MySQL and record
+     variant-level notes/history in SQLite.
+
+3. USE SQLITE FOR ALL HELPER / CUSTOM / ACCOUNTING DATA:
+   - All custom configuration, expenses, purchases, audit logs, stock-restore
+     guards, and SMS campaigns live in `pathao_logs.sqlite` (`src/server/sqlite.ts`).
+
+4. BUILD & SERVER BEHAVIOR (`server.ts`):
+   - `server.ts` serves static files from `dist/` whenever `dist/index.html` exists.
+   - After editing frontend code in `src/`, ALWAYS run `npm run build` (or remove
+     `dist/` during Vite dev) so changes appear on `http://localhost:3000`.
+
+--------------------------------------------------------------------------------
+2. CHRONOLOGY OF USER PROMPTS & WORK COMPLETED
+--------------------------------------------------------------------------------
+
+[PROMPT 1] "read this project and after run"
+- Inspected workspace structure, `package.json`, `server.ts`, MySQL/SQLite layers,
+  and React pages (`Login`, `Dashboard`, `Orders`, `Settings`).
+- Ran `npm run lint` (`tsc --noEmit`) -> passed.
+- Started server via `npm run dev` on port 3000 and verified `/api/health` -> {"status":"ok"}.
+
+[PROMPT 2] "shakherhat_shop.sql — Analyze Product, Order, Order Detail and all related tables"
+- Parsed `shakherhat_shop.sql` (166 tables total).
+- Verified only 4 RBAC/Payku tables use explicit SQL FOREIGN KEY constraints;
+  all e-commerce relations are Laravel convention-based logical keys.
+- Documented core & supporting tables:
+  * Core: `products` (193 rows), `orders` (488 rows), `order_details` (797 rows),
+    `combined_orders` (59 rows), `product_stocks` (1,219 rows).
+  * Product helpers: `categories`, `product_categories`, `brands`, `units`,
+    `uploads`, `product_taxes`, `taxes`, `product_translations`, `attributes`,
+    `attribute_values`, `colors`, `notes`, `custom_labels`, `size_charts`,
+    `frequently_bought_products`, `flash_deal_products`, `reviews`, `wishlists`.
+  * Order helpers: `users`, `addresses`, `countries/states/cities/areas/zones`,
+    `shops`, `sellers`, `carriers`, `coupons`, `coupon_usages`, `payment_methods`,
+    `refund_requests`, `commission_histories`, `delivery_histories`.
+
+[PROMPT 3 & 4] 8 Business Pain Points -> UI/UX First -> Approved Implementation Plan -> Full Implementation
+User identified 8 operational problems in Active eCommerce CMS and asked to
+update UI/UX first, prepare an implementation plan, and then execute:
+
+  Pain Point 1: Courier booking works (Pathao/Steadfast) -> status becomes "confirmed",
+                but cannot track/update status afterward.
+  Pain Point 2: Cannot add/delete items or change quantity/variation after order placement.
+  Pain Point 3: Cancelling an order doesn't restore product stock unless the order is
+                deleted (deleting loses monthly cancelled order counts).
+  Pain Point 4: POS cannot search customers by mobile number or name.
+  Pain Point 5: Hard to track courier charges, return losses, and packaging costs.
+  Pain Point 6: Cannot calculate Daily / Weekly / Monthly Profit & Loss (P&L).
+  Pain Point 7: Cannot track product purchase history (when bought, how many times, cost).
+  Pain Point 8: Cannot collect/filter customer mobile numbers for SMS offer campaigns.
+
+Work Completed:
+- Database Layers:
+  * `src/server/db.ts`: Removed all MySQL `CREATE TABLE` queries; ping-only init.
+  * `src/server/sqlite.ts`: Added 7 SQLite tables:
+      1. `courier_configs` (Steadfast keys, default packaging cost, SMS settings)
+      2. `order_stock_events` (prevents double stock restoration on cancel)
+      3. `order_item_edit_history` (audit log of order item edits)
+      4. `order_expenses` (per-order delivery fee, return fee, packaging, other cost)
+      5. `operating_expenses` (business expenses by date & category)
+      6. `product_purchases` (restock batches: qty, unit cost, supplier, date)
+      7. `sms_campaigns` (saved SMS templates, segments, recipient counts)
+- Backend APIs & Helpers:
+  * `src/server/utils/orderParsers.ts`: `getCurrentDateTime`, `parseShippingJson`,
+    `mergeDeliveryHistory`, `normalizePhone`.
+  * `src/server/api/orders.ts`:
+      - `GET /api/orders/:id/items`, `PUT /api/orders/:id/items` (transactional edit
+        of `order_details`, `products.current_stock` delta, `orders.grand_total`)
+      - `PUT /api/orders/:id/status`
+      - `POST /api/orders/:id/cancel` (cancels order without deleting + idempotent
+        stock restoration to `products.current_stock`)
+      - `POST /api/orders/:id/send-steadfast`, `POST /api/orders/:id/sync-steadfast`
+      - `GET/PUT /api/orders/:id/expenses`
+  * `src/server/api/pos.ts`:
+      - `GET /api/pos/customers?q=` (searches MySQL `users` + `orders.shipping_address`)
+      - `GET /api/pos/products?q=` (catalog + `product_stocks` variants)
+      - `POST /api/pos/orders` (creates `orders` + `order_details`, decrements stock)
+  * `src/server/api/purchases.ts`: `GET /api/purchases`, `POST /api/purchases`, `DELETE /api/purchases/:id`.
+  * `src/server/api/accounts.ts`: `GET /api/accounts/pnl`, `GET/POST/DELETE /api/accounts/expenses`.
+  * `src/server/api/customers.ts`: `GET /api/customers/directory`, `POST /api/customers/campaigns`.
+  * `src/server/api/settings.ts`: `GET/POST /api/settings/steadfast`, `POST /api/settings/test-steadfast`.
+  * `server.ts`: Mounted `/api/pos`, `/api/purchases`, `/api/accounts`, `/api/customers`.
+- Frontend UI/UX Pages & Helpers:
+  * `src/utils/orderHelpers.ts`: Shared shipping JSON parser, courier detector, BDT formatter.
+  * `src/components/Layout.tsx`: Grouped sidebar navigation + mobile drawer.
+  * `src/App.tsx`: Protected routes for `/dashboard`, `/orders`, `/pos`, `/purchases`,
+    `/accounts`, `/customers`, `/settings`.
+  * `src/pages/Dashboard.tsx`: Financial & P&L KPI strip, period filters, order charts,
+    Pathao vs Steadfast breakdown.
+  * `src/pages/Orders.tsx`: Courier filter + 3-tab Order Management Modal (Courier/Status/Cancel,
+    Edit `order_details`, Courier Cost & Margin).
+  * `src/pages/POS.tsx`: Customer phone/name lookup, quick customer add, variant catalog,
+    POS cart, payment & optional Pathao/Steadfast auto-booking.
+  * `src/pages/Purchases.tsx`: Purchase batch log, per-product summary, Record Purchase modal.
+  * `src/pages/Accounts.tsx`: Daily/Weekly/Monthly P&L statement, operating expense ledger,
+    returned/uncollected order loss breakdown.
+  * `src/pages/Customers.tsx`: Deduplicated phone directory, segment filters (Delivered, All,
+    Repeat 2+, Cancelled/Returned), Copy numbers, Export SMS CSV, SMS Composer modal.
+  * `src/pages/Settings.tsx`: Added Steadfast API keys, default packaging cost, and SMS
+    gateway settings alongside Pathao, Theme Customizer, and API logs.
+
+[PROMPT 5] Provided Steadfast (Packzy) API Key/Secret & Official API Guide PDF
+- Saved Steadfast credentials into SQLite `courier_configs` (not in git) and
+  verified live connection via `POST /api/settings/test-steadfast` (HTTP 200).
+- Refined `src/server/api/orders.ts` per the Steadfast guide:
+  * `_approval_pending` statuses (`delivered_approval_pending`, `partial_delivered_approval_pending`,
+    `cancelled_approval_pending`) map to `on_the_way` until confirmed `delivered`/`cancelled`.
+  * `sync-steadfast` uses `/status_with_return_status_by_cid/{cid}`, falling back to
+    `/status_by_trackingcode/{code}` or `/status_by_invoice/{order.code}`.
+  * `send-steadfast` strips `{ } ; < > $` and truncates fields to Steadfast limits.
+  * Added `GET /api/orders/fraud-check/:phone` (`/fraud_check/score/{phone}`).
+
+[PROMPT 6 & 7] "push git" -> Provided GitHub URL
+- Updated `.gitignore` to exclude `.env*`, `*.sqlite`, `pathao_logs.sqlite*`,
+  `*.sql`, `.antigravity/`, `dist/`, `node_modules/`, and the Steadfast PDF.
+- Initialized Git (`main`), committed (`e7948f3`), and pushed to:
+  `https://github.com/Ashadujjaman50/Shakherhat-Control-Panel.git`.
+
+[PROMPT 8 & 9] "Update README.md" -> "git push"
+- Rewrote `README.md` with complete feature docs, MySQL/SQLite rules, structure,
+  and setup commands.
+- Committed (`b1ac981`) and pushed to `origin/main`.
+
+--------------------------------------------------------------------------------
+3. VERIFICATION PERFORMED
+--------------------------------------------------------------------------------
+- `npm run lint` (`tsc --noEmit`): Passed (exit code 0).
+- `npm run build` (`vite build` + `esbuild`): Passed, built `dist/index.html` + `dist/server.cjs`.
+- MySQL write audit across `src/server/`: Verified zero `CREATE TABLE` in MySQL
+  and writes only to `products`, `orders`, `order_details`.
+- Live endpoint smoke checks on `http://localhost:3000`:
+  * `/api/health` -> 200
+  * `/api/settings/steadfast` -> 200
+  * `/api/settings/test-steadfast` -> 200 (live Steadfast balance check)
+  * `/api/pos/customers?q=01` -> 200
+  * `/api/pos/products?q=` -> 200
+  * `/api/purchases` -> 200
+  * `/api/accounts/pnl?period=monthly` -> 200
+  * `/api/customers/directory?segment=delivered` -> 200
+
+--------------------------------------------------------------------------------
+4. SUGGESTED NEXT STEPS (IF CONTINUING DEVELOPMENT)
+--------------------------------------------------------------------------------
+1. Add UI button in `POS.tsx` and `Orders.tsx` calling `GET /api/orders/fraud-check/:phone`
+   to display customer Steadfast delivery/return success score before shipping COD.
+2. Add Steadfast Webhook receiver endpoint (`POST /api/webhooks/steadfast`) to
+   auto-update order statuses in real time without polling.
+3. Add bulk courier booking & bulk status sync actions in `Orders.tsx` for selected rows.
+4. Connect a real Bangladeshi Bulk SMS provider (e.g., GreenWeb, Alpha SMS, SSL Wireless)
+   via Settings -> SMS Gateway Endpoint or custom adapter in `src/server/api/customers.ts`.
+5. Decide whether variant-level stock in MySQL `product_stocks.qty` should also be
+   updated alongside `products.current_stock` (currently untouched per strict 3-table rule).
+================================================================================
