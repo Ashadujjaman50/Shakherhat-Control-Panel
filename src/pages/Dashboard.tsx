@@ -1,42 +1,69 @@
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import Button from '../components/ui/Button.js';
+import Icon from '../components/ui/Icon.js';
+import { Card, CardHeader, PageHeader, SegmentedControl, StatCard, Skeleton, cx } from '../components/ui/primitives.js';
 import { formatBDT, getOrderCourierInfo } from '../utils/orderHelpers.js';
 
+type SummaryRange = 'today' | '7days' | '30days' | 'all';
+type ChartRange = '7days' | '30days' | 'year';
+
+const RANGE_OPTIONS = [
+  { key: 'today', label: 'Today' },
+  { key: '7days', label: '7 days' },
+  { key: '30days', label: '30 days' },
+  { key: 'all', label: 'All time' },
+] as const;
+
+const CHART_OPTIONS = [
+  { key: '7days', label: '7D' },
+  { key: '30days', label: '30D' },
+  { key: 'year', label: '12M' },
+] as const;
+
+function niceCeil(value: number) {
+  if (value <= 4) return 4;
+  const pow = Math.pow(10, Math.floor(Math.log10(value)));
+  const n = value / pow;
+  const nice = n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10;
+  return Math.ceil((nice * pow) / 4) * 4;
+}
+
 export default function Dashboard() {
+  const navigate = useNavigate();
   const [orders, setOrders] = useState<any[]>([]);
-  const [chartFilter, setChartFilter] = useState<'7days' | '30days' | 'year'>('7days');
-  const [summaryRange, setSummaryRange] = useState<'today' | '7days' | '30days' | 'all'>('30days');
+  const [ordersLoading, setOrdersLoading] = useState(true);
+  const [chartFilter, setChartFilter] = useState<ChartRange>('7days');
+  const [summaryRange, setSummaryRange] = useState<SummaryRange>('30days');
   const [pnlSummary, setPnlSummary] = useState<any | null>(null);
+  const [pnlLoading, setPnlLoading] = useState(true);
+  const [hoverBar, setHoverBar] = useState<number | null>(null);
 
   useEffect(() => {
     fetch('/api/orders')
       .then((res) => res.json())
-      .then((data) => {
-        setOrders(data.data || []);
-      })
-      .catch((err) => {
-        console.error('Failed to fetch orders:', err);
-      });
+      .then((data) => setOrders(data.data || []))
+      .catch((err) => console.error('Failed to fetch orders:', err))
+      .finally(() => setOrdersLoading(false));
   }, []);
 
   useEffect(() => {
     const periodMap = { today: 'daily', '7days': 'weekly', '30days': 'monthly', all: 'all' } as const;
+    setPnlLoading(true);
     fetch(`/api/accounts/pnl?period=${periodMap[summaryRange]}`)
       .then((res) => res.json())
       .then((data) => {
         if (data.summary) setPnlSummary(data.summary);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setPnlLoading(false));
   }, [summaryRange]);
 
   const rangeFilteredOrders = orders.filter((o) => {
     if (summaryRange === 'all' || !o.created_at) return true;
     const created = new Date(o.created_at);
     const now = new Date();
-    if (summaryRange === 'today') {
-      return created.toDateString() === now.toDateString();
-    }
+    if (summaryRange === 'today') return created.toDateString() === now.toDateString();
     const days = summaryRange === '7days' ? 7 : 30;
     const cutoff = new Date(now);
     cutoff.setDate(cutoff.getDate() - days);
@@ -54,7 +81,6 @@ export default function Dashboard() {
   const countByPathaoStatus = (statusList: string[]) =>
     rangeFilteredOrders.filter((o) => statusList.includes(o.pathao_status?.toLowerCase())).length;
 
-  // Financial Calculations (Real data from orders; packaging/COGS placeholder estimate until SQLite ledger wired)
   const deliveredOrders = rangeFilteredOrders.filter(
     (o) => o.delivery_status?.toLowerCase() === 'delivered' || o.pathao_status?.toLowerCase() === 'delivered'
   );
@@ -77,422 +103,298 @@ export default function Dashboard() {
     : rangeFilteredOrders.filter((o) => o.delivery_status?.toLowerCase() !== 'pending').length * 15;
   const netProfitValue = pnlSummary ? pnlSummary.net_profit : grossRevenue - totalCourierFees - estPackagingCost;
 
-  // Courier Breakdown
   const pathaoCount = rangeFilteredOrders.filter((o) => getOrderCourierInfo(o).provider === 'Pathao').length;
   const steadfastCount = rangeFilteredOrders.filter((o) => getOrderCourierInfo(o).provider === 'Steadfast').length;
   const unassignedCount = rangeFilteredOrders.filter((o) => getOrderCourierInfo(o).provider === 'Unassigned').length;
 
   const getChartData = () => {
-    const data = [];
+    const data: { label: string; full: string; count: number }[] = [];
     const now = new Date();
-
-    if (chartFilter === '7days') {
-      for (let i = 6; i >= 0; i--) {
+    if (chartFilter === '7days' || chartFilter === '30days') {
+      const span = chartFilter === '7days' ? 7 : 30;
+      for (let i = span - 1; i >= 0; i--) {
         const d = new Date(now);
         d.setDate(d.getDate() - i);
-        const label = d.toLocaleDateString('en-US', { weekday: 'short' });
+        const label =
+          chartFilter === '7days'
+            ? d.toLocaleDateString('en-US', { weekday: 'short' })
+            : `${d.getDate()} ${d.toLocaleDateString('en-US', { month: 'short' })}`;
+        const full = d.toLocaleDateString('en-US', { weekday: 'short', day: 'numeric', month: 'short' });
         const count = orders.filter((o) => o.created_at && new Date(o.created_at).toDateString() === d.toDateString()).length;
-        data.push({ label, count });
+        data.push({ label, full, count });
       }
-    } else if (chartFilter === '30days') {
-      for (let i = 29; i >= 0; i--) {
-        const d = new Date(now);
-        d.setDate(d.getDate() - i);
-        const label = `${d.getDate()} ${d.toLocaleDateString('en-US', { month: 'short' })}`;
-        const count = orders.filter((o) => o.created_at && new Date(o.created_at).toDateString() === d.toDateString()).length;
-        data.push({ label, count });
-      }
-    } else if (chartFilter === 'year') {
+    } else {
       for (let i = 11; i >= 0; i--) {
         const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
         const label = d.toLocaleDateString('en-US', { month: 'short' });
+        const full = d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
         const count = orders.filter(
           (o) =>
             o.created_at &&
             new Date(o.created_at).getMonth() === d.getMonth() &&
             new Date(o.created_at).getFullYear() === d.getFullYear()
         ).length;
-        data.push({ label, count });
+        data.push({ label, full, count });
       }
     }
     return data;
   };
 
   const chartData = getChartData();
-  const maxCount = Math.max(...chartData.map((d) => d.count), 1);
+  const chartTotal = chartData.reduce((s, d) => s + d.count, 0);
+  const yMax = niceCeil(Math.max(...chartData.map((d) => d.count), 1));
+  const yTicks = [yMax, (yMax * 3) / 4, yMax / 2, yMax / 4, 0];
+  const labelEvery = chartFilter === '30days' ? 5 : 1;
 
   const successCount = deliveredOrders.length;
   const cancelCount = cancelledOrReturnedOrders.length;
   const pendingCount = Math.max(0, rangeFilteredOrders.length - successCount - cancelCount);
+  const totalDist = rangeFilteredOrders.length;
+  const pct = (n: number) => (totalDist > 0 ? Math.round((n / totalDist) * 100) : 0);
+  const successPct = pct(successCount);
 
-  const totalDist = rangeFilteredOrders.length || 1;
-  const successPct = rangeFilteredOrders.length > 0 ? Math.round((successCount / rangeFilteredOrders.length) * 100) : 0;
+  const statusRows = [
+    { label: 'Delivered', count: successCount, bar: 'bg-success', icon: 'check_circle', text: 'text-success' },
+    { label: 'Active / pending', count: pendingCount, bar: 'bg-warning-dot', icon: 'pending_actions', text: 'text-warning' },
+    { label: 'Cancelled / returned', count: cancelCount, bar: 'bg-error', icon: 'cancel', text: 'text-error' },
+  ];
 
-  const CIRCUMFERENCE = 251.2;
-  const successDash = (successCount / totalDist) * CIRCUMFERENCE;
-  const pendingDash = (pendingCount / totalDist) * CIRCUMFERENCE;
-  const cancelDash = (cancelCount / totalDist) * CIRCUMFERENCE;
+  const courierRows = [
+    { label: 'Pathao', count: pathaoCount, bar: 'bg-brand' },
+    { label: 'Steadfast', count: steadfastCount, bar: 'bg-accent' },
+    { label: 'Unassigned / local', count: unassignedCount, bar: 'bg-on-surface-muted/50' },
+  ];
+  const courierMax = Math.max(pathaoCount, steadfastCount, unassignedCount, 1);
 
-  const successOffset = 0;
-  const pendingOffset = -successDash;
-  const cancelOffset = -(successDash + pendingDash);
+  // Delivered / cancelled totals live in "Order outcomes" below — not repeated here.
+  const opsMetrics = [
+    { label: 'Orders in period', value: rangeFilteredOrders.length },
+    { label: "Today's orders", value: getTodayOrdersCount() },
+    { label: 'Awaiting confirmation', value: countByDeliveryStatus(['pending']) },
+    { label: 'Courier pending', value: countByPathaoStatus(['pending']) },
+    { label: 'Returns', value: countByPathaoStatus(['return requested', 'return']) },
+    { label: 'Paid return', value: countByPathaoStatus(['paid return']) },
+  ];
+
+  const rangeLabel = RANGE_OPTIONS.find((r) => r.key === summaryRange)?.label.toLowerCase();
+  const financialLoading = pnlLoading && !pnlSummary;
 
   return (
-    <div className="p-4 md:p-5 lg:p-6 space-y-lg">
-      {/* Header + Period Filter + Quick Actions */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-md">
-        <div>
-          <h2 className="font-headline-lg text-headline-md md:text-headline-lg text-on-surface">
-            Operations & Profit Overview
-          </h2>
-          <p className="text-sm text-on-surface-variant">
-            Real-time order pipeline, Pathao & Steadfast dispatch, and net margin tracking
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-sm">
-          <div className="inline-flex bg-surface-container-lowest border border-outline-variant rounded-lg p-1 gap-1">
-            {(
-              [
-                { key: 'today', label: 'Today' },
-                { key: '7days', label: '7 Days' },
-                { key: '30days', label: '30 Days' },
-                { key: 'all', label: 'All Time' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.key}
-                type="button"
-                onClick={() => setSummaryRange(opt.key)}
-                className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
-                  summaryRange === opt.key
-                    ? 'bg-primary text-on-primary shadow-sm'
-                    : 'text-on-surface-variant hover:text-on-surface'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-          <Link to="/pos">
-            <Button variant="primary" size="sm" iconLeft="point_of_sale">
-              New POS Order
+    <div className="space-y-6">
+      <PageHeader
+        title="Dashboard"
+        description="Order pipeline, courier dispatch and net margin at a glance."
+        actions={
+          <>
+            <SegmentedControl ariaLabel="Summary period" value={summaryRange} onChange={setSummaryRange} options={RANGE_OPTIONS} />
+            <Button variant="outline" size="sm" iconLeft="add_box" onClick={() => navigate('/purchases')}>
+              Record purchase
             </Button>
-          </Link>
-          <Link to="/purchases">
-            <Button variant="outline" size="sm" iconLeft="add_box">
-              Record Purchase
-            </Button>
-          </Link>
-        </div>
+          </>
+        }
+      />
+
+      {/* ---------- Financial KPIs ---------- */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard
+          label="Net profit / (loss)"
+          icon="trending_up"
+          tone="primary"
+          emphasis
+          loading={financialLoading}
+          value={<span className={netProfitValue >= 0 ? 'text-on-surface' : 'text-error'}>{formatBDT(netProfitValue)}</span>}
+          hint={
+            <Link to="/accounts" className="inline-flex items-center gap-1 font-medium text-primary hover:underline">
+              COGS {formatBDT(pnlSummary?.total_cogs || 0)} · Full P&L
+              <Icon name="arrow_forward" size={13} />
+            </Link>
+          }
+        />
+        <StatCard
+          label="Delivered sales"
+          icon="payments"
+          tone="success"
+          loading={financialLoading}
+          value={formatBDT(grossRevenue)}
+          hint={`${deliveredOrders.length} delivered orders · ${rangeLabel}`}
+        />
+        <StatCard
+          label="Courier charges"
+          icon="local_shipping"
+          tone="accent"
+          loading={financialLoading}
+          value={formatBDT(totalCourierFees)}
+          hint={`Packaging ${formatBDT(estPackagingCost)}`}
+        />
+        <StatCard
+          label="Return / cancel loss"
+          icon="assignment_return"
+          tone="error"
+          loading={financialLoading}
+          value={<span className={returnLoss > 0 ? 'text-error' : ''}>{formatBDT(returnLoss)}</span>}
+          hint={`${cancelledOrReturnedOrders.length} cancelled or returned orders`}
+        />
       </div>
 
-      {/* Financial & P&L Highlight Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-md">
-        <div className="bg-surface-container-lowest p-lg rounded-xl border border-outline-variant/50 card-shadow">
-          <div className="flex items-center justify-between mb-xs">
-            <span className="text-label-md text-on-surface-variant font-medium">Delivered Sales Revenue</span>
-            <span className="material-symbols-outlined text-success">payments</span>
-          </div>
-          <p className="text-headline-md font-bold font-data-mono text-on-surface">{formatBDT(grossRevenue)}</p>
-          <p className="text-xs text-on-surface-variant mt-1">{deliveredOrders.length} delivered orders in period</p>
-        </div>
-
-        <div className="bg-surface-container-lowest p-lg rounded-xl border border-outline-variant/50 card-shadow">
-          <div className="flex items-center justify-between mb-xs">
-            <span className="text-label-md text-on-surface-variant font-medium">Courier Charges Recorded</span>
-            <span className="material-symbols-outlined text-blue-500">local_shipping</span>
-          </div>
-          <p className="text-headline-md font-bold font-data-mono text-on-surface">{formatBDT(totalCourierFees)}</p>
-          <p className="text-xs text-on-surface-variant mt-1">Est. packaging: {formatBDT(estPackagingCost)}</p>
-        </div>
-
-        <div className="bg-surface-container-lowest p-lg rounded-xl border border-outline-variant/50 card-shadow">
-          <div className="flex items-center justify-between mb-xs">
-            <span className="text-label-md text-on-surface-variant font-medium">Return / Cancel Loss</span>
-            <span className="material-symbols-outlined text-error">assignment_return</span>
-          </div>
-          <p className="text-headline-md font-bold font-data-mono text-error">{formatBDT(returnLoss)}</p>
-          <p className="text-xs text-on-surface-variant mt-1">{cancelledOrReturnedOrders.length} cancelled/returned orders</p>
-        </div>
-
-        <div className="bg-surface-container-lowest p-lg rounded-xl border border-primary/40 card-shadow">
-          <div className="flex items-center justify-between mb-xs">
-            <span className="text-label-md text-primary font-bold">Net Profit / (Loss)</span>
-            <span className="material-symbols-outlined text-primary">trending_up</span>
-          </div>
-          <p className={`text-headline-md font-bold font-data-mono ${netProfitValue >= 0 ? 'text-primary' : 'text-error'}`}>
-            {formatBDT(netProfitValue)}
-          </p>
-          <Link to="/accounts" className="text-xs text-primary hover:underline inline-flex items-center gap-1 mt-1">
-            COGS: {formatBDT(pnlSummary?.total_cogs || 0)} • Full P&L <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
-          </Link>
-        </div>
-      </div>
-
-      {/* Operational KPI Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-md">
-        <div className="bg-surface-container-lowest p-md rounded-xl card-shadow border border-outline-variant/30 card-hover transition-all">
-          <div className="flex items-center justify-between mb-sm">
-            <div className="p-xs bg-primary-container/10 rounded-lg">
-              <span className="material-symbols-outlined text-primary" style={{ fontVariationSettings: "'FILL' 1" }}>list_alt</span>
-            </div>
-          </div>
-          <p className="text-on-surface-variant text-xs font-medium">Total Orders</p>
-          <p className="text-headline-md font-bold text-on-surface">{rangeFilteredOrders.length}</p>
-        </div>
-
-        <div className="bg-surface-container-lowest p-md rounded-xl card-shadow border border-outline-variant/30 card-hover transition-all">
-          <div className="flex items-center justify-between mb-sm">
-            <div className="p-xs bg-primary-container/10 rounded-lg">
-              <span className="material-symbols-outlined text-primary" style={{ fontVariationSettings: "'FILL' 1" }}>today</span>
-            </div>
-          </div>
-          <p className="text-on-surface-variant text-xs font-medium">Today's Orders</p>
-          <p className="text-headline-md font-bold text-on-surface">{getTodayOrdersCount()}</p>
-        </div>
-
-        <div className="bg-surface-container-lowest p-md rounded-xl card-shadow border border-outline-variant/30 card-hover transition-all">
-          <div className="flex items-center justify-between mb-sm">
-            <div className="p-xs bg-amber-500/10 rounded-lg">
-              <span className="material-symbols-outlined text-amber-500" style={{ fontVariationSettings: "'FILL' 1" }}>pending_actions</span>
-            </div>
-          </div>
-          <p className="text-on-surface-variant text-xs font-medium">Pending</p>
-          <p className="text-headline-md font-bold text-on-surface">{countByDeliveryStatus(['pending'])}</p>
-        </div>
-
-        <div className="bg-surface-container-lowest p-md rounded-xl card-shadow border border-outline-variant/30 card-hover transition-all">
-          <div className="flex items-center justify-between mb-sm">
-            <div className="p-xs bg-green-500/10 rounded-lg">
-              <span className="material-symbols-outlined text-green-600" style={{ fontVariationSettings: "'FILL' 1" }}>task_alt</span>
-            </div>
-          </div>
-          <p className="text-on-surface-variant text-xs font-medium">Delivered</p>
-          <p className="text-headline-md font-bold text-on-surface">{countByDeliveryStatus(['delivered'])}</p>
-        </div>
-
-        <div className="bg-surface-container-lowest p-md rounded-xl card-shadow border border-outline-variant/30 card-hover transition-all">
-          <div className="flex items-center justify-between mb-sm">
-            <div className="p-xs bg-error-container/20 rounded-lg">
-              <span className="material-symbols-outlined text-error" style={{ fontVariationSettings: "'FILL' 1" }}>cancel</span>
-            </div>
-          </div>
-          <p className="text-on-surface-variant text-xs font-medium">Cancelled</p>
-          <p className="text-headline-md font-bold text-on-surface">{countByDeliveryStatus(['cancel', 'cancelled'])}</p>
-        </div>
-
-        <div className="bg-surface-container-lowest p-md rounded-xl card-shadow border border-outline-variant/30 card-hover transition-all">
-          <div className="flex items-center justify-between mb-sm">
-            <div className="p-xs bg-purple-500/10 rounded-lg">
-              <span className="material-symbols-outlined text-purple-500" style={{ fontVariationSettings: "'FILL' 1" }}>person_search</span>
-            </div>
-          </div>
-          <p className="text-on-surface-variant text-xs font-medium">Courier Pending</p>
-          <p className="text-headline-md font-bold text-on-surface">{countByPathaoStatus(['pending'])}</p>
-        </div>
-
-        <div className="bg-surface-container-lowest p-md rounded-xl card-shadow border border-outline-variant/30 card-hover transition-all">
-          <div className="flex items-center justify-between mb-sm">
-            <div className="p-xs bg-cyan-500/10 rounded-lg">
-              <span className="material-symbols-outlined text-cyan-500" style={{ fontVariationSettings: "'FILL' 1" }}>currency_exchange</span>
-            </div>
-          </div>
-          <p className="text-on-surface-variant text-xs font-medium">Paid Return</p>
-          <p className="text-headline-md font-bold text-on-surface">{countByPathaoStatus(['paid return'])}</p>
-        </div>
-
-        <div className="bg-surface-container-lowest p-md rounded-xl card-shadow border border-outline-variant/30 card-hover transition-all">
-          <div className="flex items-center justify-between mb-sm">
-            <div className="p-xs bg-orange-500/10 rounded-lg">
-              <span className="material-symbols-outlined text-orange-500" style={{ fontVariationSettings: "'FILL' 1" }}>assignment_return</span>
-            </div>
-          </div>
-          <p className="text-on-surface-variant text-xs font-medium">Returned</p>
-          <p className="text-headline-md font-bold text-on-surface">{countByPathaoStatus(['return requested', 'return'])}</p>
-        </div>
-      </div>
-
-      {/* Charts + Courier Mix */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-lg">
-        <div className="lg:col-span-8 bg-surface-container-lowest rounded-xl card-shadow border border-outline-variant/40 overflow-hidden">
-          <div className="bg-theme-card-header px-lg py-md border-b border-outline-variant flex flex-wrap justify-between items-center gap-sm">
-            <div>
-              <h3 className="font-headline-md text-headline-md text-on-surface">Orders by Day</h3>
-              <p className="text-on-surface-variant text-sm">Order volume performance trend</p>
-            </div>
-            <div className="flex gap-sm">
-              <Button variant={chartFilter === '7days' ? 'primary' : 'secondary'} size="xs" onClick={() => setChartFilter('7days')}>
-                7 Days
-              </Button>
-              <Button variant={chartFilter === '30days' ? 'primary' : 'secondary'} size="xs" onClick={() => setChartFilter('30days')}>
-                30 Days
-              </Button>
-              <Button variant={chartFilter === 'year' ? 'primary' : 'secondary'} size="xs" onClick={() => setChartFilter('year')}>
-                1 Year
-              </Button>
-            </div>
-          </div>
-          <div className="p-lg flex flex-col">
-            <div className="h-64 w-full flex items-end justify-between gap-1 relative mt-6 flex-shrink-0">
-              <div className="absolute inset-0 border-b border-l border-outline-variant"></div>
-              {chartData.map((d, index) => {
-                const adjustedMaxCount = Math.max(maxCount * 1.2, 5);
-                const heightPercent = (d.count / adjustedMaxCount) * 100;
-                return (
-                  <div
-                    key={index}
-                    className="flex-1 bg-primary/10 relative group border-t-2 border-primary transition-all hover:bg-primary/20"
-                    style={{ height: `${Math.max(heightPercent, 2)}%` }}
-                  >
-                    {chartFilter === '30days' ? (
-                      <div className="absolute -top-6 left-1/2 -translate-x-1/2 text-[10px] text-on-surface-variant font-medium z-10">
-                        {d.count}
-                      </div>
-                    ) : (
-                      <>
-                        {d.count > 0 && (
-                          <div className="absolute -top-1 left-1/2 -translate-x-1/2 w-2 h-2 rounded-full bg-primary ring-4 ring-primary/20"></div>
-                        )}
-                        <div className="hidden group-hover:block absolute -top-10 left-1/2 -translate-x-1/2 bg-inverse-surface text-inverse-on-surface px-sm py-xs rounded text-xs z-10 whitespace-nowrap">
-                          {d.count} Orders
-                        </div>
-                      </>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-            <div className="flex justify-between mt-0 px-1 h-12 pt-3 flex-shrink-0">
-              {chartData.map((d, index) =>
-                chartFilter === '30days' ? (
-                  <div key={index} className="flex-1 relative h-full">
-                    <span className="absolute top-0 left-1/2 -translate-x-1/2 text-[9px] sm:text-[10px] text-on-surface-variant whitespace-nowrap origin-top-left -rotate-45 transform">
-                      {d.label}
-                    </span>
-                  </div>
-                ) : (
-                  <div key={index} className="flex-1 flex items-start justify-center h-full">
-                    <span className="text-[9px] sm:text-[10px] md:text-[11px] text-on-surface-variant text-center overflow-hidden text-ellipsis whitespace-nowrap">
-                      {d.label}
-                    </span>
-                  </div>
-                )
+      {/* ---------- Operational metrics strip ---------- */}
+      <Card className="overflow-hidden">
+        <ul className="grid grid-cols-2 gap-px bg-outline-variant sm:grid-cols-3 xl:grid-cols-6">
+          {opsMetrics.map((m) => (
+            <li key={m.label} className="flex flex-col gap-1.5 bg-surface px-5 py-4">
+              <span className="truncate text-xs font-medium text-on-surface-variant">{m.label}</span>
+              {ordersLoading ? (
+                <Skeleton className="h-6 w-10" />
+              ) : (
+                <span className="text-xl font-bold tabular-nums tracking-[-0.01em] text-on-surface">{m.value.toLocaleString()}</span>
               )}
-            </div>
-          </div>
-        </div>
+            </li>
+          ))}
+        </ul>
+      </Card>
 
-        <div className="lg:col-span-4 space-y-lg">
-          <div className="bg-surface-container-lowest rounded-xl card-shadow border border-outline-variant/40 overflow-hidden">
-            <div className="bg-theme-card-header px-lg py-md border-b border-outline-variant">
-              <h3 className="font-headline-md text-headline-md text-on-surface mb-xs">Status Distribution</h3>
-              <p className="text-on-surface-variant text-sm">Allocation of filtered orders</p>
-            </div>
-            <div className="p-lg flex flex-col items-center">
-              <div className="relative w-44 h-44 mb-md">
-                <svg className="w-full h-full -rotate-90" viewBox="0 0 100 100">
-                  <circle cx="50" cy="50" fill="transparent" r="40" stroke="var(--color-outline-variant)" strokeWidth="12"></circle>
-                  {successCount > 0 && (
-                    <circle
-                      cx="50"
-                      cy="50"
-                      fill="transparent"
-                      r="40"
-                      stroke="#22c55e"
-                      strokeDasharray={`${successDash} ${CIRCUMFERENCE}`}
-                      strokeDashoffset={successOffset}
-                      strokeLinecap="round"
-                      strokeWidth="12"
-                    ></circle>
-                  )}
-                  {pendingCount > 0 && (
-                    <circle
-                      cx="50"
-                      cy="50"
-                      fill="transparent"
-                      r="40"
-                      stroke="#f59e0b"
-                      strokeDasharray={`${pendingDash} ${CIRCUMFERENCE}`}
-                      strokeDashoffset={pendingOffset}
-                      strokeLinecap="round"
-                      strokeWidth="12"
-                    ></circle>
-                  )}
-                  {cancelCount > 0 && (
-                    <circle
-                      cx="50"
-                      cy="50"
-                      fill="transparent"
-                      r="40"
-                      stroke="#ef4444"
-                      strokeDasharray={`${cancelDash} ${CIRCUMFERENCE}`}
-                      strokeDashoffset={cancelOffset}
-                      strokeLinecap="round"
-                      strokeWidth="12"
-                    ></circle>
-                  )}
-                </svg>
-                <div className="absolute inset-0 flex flex-col items-center justify-center">
-                  <span className="text-headline-lg font-bold text-on-surface">{successPct}%</span>
-                  <span className="text-xs text-on-surface-variant">Success</span>
-                </div>
+      {/* ---------- Chart + breakdowns ---------- */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <Card className="lg:col-span-8">
+          <CardHeader
+            title="Orders over time"
+            description={
+              <>
+                <span className="font-semibold tabular-nums text-on-surface">{chartTotal.toLocaleString()}</span> orders in the selected window
+              </>
+            }
+            actions={<SegmentedControl ariaLabel="Chart range" size="xs" value={chartFilter} onChange={setChartFilter} options={CHART_OPTIONS} />}
+          />
+          <div className="px-5 pb-5 pt-6">
+            <div className="relative flex h-64 gap-3">
+              {/* Y axis */}
+              <div className="relative mb-6 w-8 shrink-0 text-right text-[11px] tabular-nums text-on-surface-muted" aria-hidden="true">
+                {yTicks.map((t, i) => (
+                  <span
+                    key={t}
+                    className="absolute right-0 -translate-y-1/2 leading-none"
+                    style={{ top: `${(i / (yTicks.length - 1)) * 100}%` }}
+                  >
+                    {Number.isInteger(t) ? t : t.toFixed(1)}
+                  </span>
+                ))}
               </div>
-              <div className="w-full space-y-xs text-sm">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-sm">
-                    <span className="w-3 h-3 rounded-full bg-emerald-500"></span>
-                    <span>Success</span>
+              {/* Plot */}
+              <div className="relative flex min-w-0 flex-1 flex-col">
+                <div className="relative flex-1">
+                  {yTicks.map((t, i) => (
+                    <span
+                      key={t}
+                      aria-hidden="true"
+                      className={cx('absolute inset-x-0 border-t', i === yTicks.length - 1 ? 'border-outline' : 'border-dashed border-outline-variant')}
+                      style={{ top: `${(i / (yTicks.length - 1)) * 100}%` }}
+                    />
+                  ))}
+                  <div className="absolute inset-0 flex items-end gap-[2px] sm:gap-1" role="list" aria-label="Orders per period">
+                    {chartData.map((d, index) => {
+                      const h = (d.count / yMax) * 100;
+                      const active = hoverBar === index;
+                      return (
+                        <div
+                          key={index}
+                          role="listitem"
+                          tabIndex={0}
+                          aria-label={`${d.full}: ${d.count} orders`}
+                          onMouseEnter={() => setHoverBar(index)}
+                          onMouseLeave={() => setHoverBar(null)}
+                          onFocus={() => setHoverBar(index)}
+                          onBlur={() => setHoverBar(null)}
+                          className="group relative flex h-full flex-1 items-end justify-center outline-none"
+                        >
+                          {active && (
+                            <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-1/2 w-full max-w-[40px] -translate-x-1/2 rounded-md bg-primary/6" />
+                          )}
+                          <span
+                            className={cx(
+                              'relative w-full max-w-[28px] rounded-t-[4px] transition-colors duration-150',
+                              d.count === 0 ? 'bg-outline-variant' : active ? 'bg-brand-hover' : 'bg-brand'
+                            )}
+                            style={{ height: d.count === 0 ? '2px' : `${Math.max(h, 1.5)}%` }}
+                          >
+                            {active && (
+                              <span className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-2 -translate-x-1/2 whitespace-nowrap rounded-lg border border-outline-variant bg-surface-raised px-2.5 py-1.5 text-xs shadow-md">
+                                <span className="block text-on-surface-variant">{d.full}</span>
+                                <span className="block font-semibold tabular-nums text-on-surface">
+                                  {d.count} {d.count === 1 ? 'order' : 'orders'}
+                                </span>
+                              </span>
+                            )}
+                          </span>
+                        </div>
+                      );
+                    })}
                   </div>
-                  <span className="font-data-mono font-bold text-emerald-500">{successCount.toLocaleString()}</span>
                 </div>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-sm">
-                    <span className="w-3 h-3 rounded-full bg-amber-500"></span>
-                    <span>Active / Pending</span>
-                  </div>
-                  <span className="font-data-mono font-bold text-amber-500">{pendingCount.toLocaleString()}</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-sm">
-                    <span className="w-3 h-3 rounded-full bg-red-500"></span>
-                    <span>Cancel / Return</span>
-                  </div>
-                  <span className="font-data-mono font-bold text-red-500">{cancelCount.toLocaleString()}</span>
+                {/* X axis */}
+                <div className="flex h-6 items-end gap-[2px] sm:gap-1">
+                  {chartData.map((d, index) => (
+                    <span key={index} className="flex-1 overflow-visible whitespace-nowrap text-center text-[11px] text-on-surface-muted">
+                      {index % labelEvery === 0 || index === chartData.length - 1 ? d.label : ''}
+                    </span>
+                  ))}
                 </div>
               </div>
             </div>
           </div>
+        </Card>
 
-          {/* Courier Provider Breakdown */}
-          <div className="bg-surface-container-lowest rounded-xl card-shadow border border-outline-variant/40 p-lg space-y-md">
-            <div className="flex items-center justify-between">
-              <h3 className="font-headline-md font-bold text-on-surface">Courier Dispatch Split</h3>
-              <Link to="/orders" className="text-xs text-primary font-semibold hover:underline">
-                Manage Orders
-              </Link>
+        <div className="space-y-6 lg:col-span-4">
+          <Card>
+            <CardHeader title="Order outcomes" description={`Share of ${totalDist.toLocaleString()} orders · ${rangeLabel}`} />
+            <div className="space-y-5 p-5">
+              <div className="flex items-baseline gap-2">
+                <span className="text-3xl font-bold tabular-nums tracking-[-0.02em] text-on-surface">{successPct}%</span>
+                <span className="text-sm text-on-surface-variant">delivery success</span>
+              </div>
+              <div className="flex h-2.5 w-full gap-[2px] overflow-hidden rounded-full bg-surface-container" role="img" aria-label={`Delivered ${pct(successCount)}%, pending ${pct(pendingCount)}%, cancelled or returned ${pct(cancelCount)}%`}>
+                {statusRows.map((r) =>
+                  r.count > 0 ? <span key={r.label} className={cx('h-full first:rounded-l-full last:rounded-r-full', r.bar)} style={{ width: `${pct(r.count)}%` }} /> : null
+                )}
+              </div>
+              <ul className="space-y-2.5">
+                {statusRows.map((r) => (
+                  <li key={r.label} className="flex items-center justify-between gap-3 text-[13px]">
+                    <span className="flex items-center gap-2 text-on-surface">
+                      <Icon name={r.icon} size={15} className={r.text} />
+                      {r.label}
+                    </span>
+                    <span className="tabular-nums text-on-surface-variant">
+                      <span className="font-semibold text-on-surface">{r.count.toLocaleString()}</span> · {pct(r.count)}%
+                    </span>
+                  </li>
+                ))}
+              </ul>
             </div>
-            <div className="space-y-sm text-sm">
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> Pathao Courier
-                </span>
-                <span className="font-data-mono font-bold">{pathaoCount}</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-blue-500"></span> Steadfast Courier
-                </span>
-                <span className="font-data-mono font-bold">{steadfastCount}</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-slate-400"></span> Unassigned / Local
-                </span>
-                <span className="font-data-mono font-bold">{unassignedCount}</span>
-              </div>
-            </div>
-          </div>
+          </Card>
+
+          <Card>
+            <CardHeader
+              title="Courier dispatch"
+              description="Orders by courier partner"
+              actions={
+                <Link to="/orders" className="inline-flex items-center gap-1 text-[13px] font-semibold text-primary hover:underline">
+                  Manage <Icon name="arrow_forward" size={13} />
+                </Link>
+              }
+            />
+            <ul className="space-y-4 p-5">
+              {courierRows.map((r) => (
+                <li key={r.label} className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[13px]">
+                    <span className="font-medium text-on-surface">{r.label}</span>
+                    <span className="font-semibold tabular-nums text-on-surface">{r.count.toLocaleString()}</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-container">
+                    <div className={cx('h-full rounded-full transition-[width] duration-500', r.bar)} style={{ width: `${(r.count / courierMax) * 100}%` }} />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </Card>
         </div>
       </div>
     </div>

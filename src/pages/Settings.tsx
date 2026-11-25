@@ -1,20 +1,30 @@
 import React, { useState, useEffect } from 'react';
-import { useTheme, ThemeColors, DEFAULT_LIGHT_COLORS, DEFAULT_DARK_COLORS, Theme, sanitizeThemeColors } from "../context/ThemeContext.js";
+import {
+  useTheme, ThemeColors, DEFAULT_LIGHT_COLORS, DEFAULT_DARK_COLORS, Theme, ThemePreference, sanitizeThemeColors,
+} from '../context/ThemeContext.js';
 import Button from '../components/ui/Button.js';
+import Icon from '../components/ui/Icon.js';
+import {
+  Badge, Card, CardHeader, EmptyState, Field, InlineAlert, PageHeader, SegmentedControl, Switch, Tabs, cx,
+} from '../components/ui/primitives.js';
+import { useFeedback } from '../components/ui/feedback.js';
+import { MoneyField } from '../components/ui/inputs.js';
 
 export default function Settings() {
-  const { 
-    theme, lightColors, darkColors, 
-    saveThemeColors, resetThemeColors, previewThemeColors 
+  const {
+    theme, preference, setPreference, lightColors, darkColors,
+    saveThemeColors, resetThemeColors, previewThemeColors,
   } = useTheme();
-  
+  const { toast } = useFeedback();
+
+  const [section, setSection] = useState<'integrations' | 'appearance' | 'activity'>('integrations');
+  const [showCustomizer, setShowCustomizer] = useState(false);
   const [activeTab, setActiveTab] = useState<Theme>(theme || 'light');
   const [isSandbox, setIsSandbox] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isSavingTheme, setIsSavingTheme] = useState(false);
   const [isResettingTheme, setIsResettingTheme] = useState(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
   
   const [clientId, setClientId] = useState('');
   const [secretKey, setSecretKey] = useState('');
@@ -44,12 +54,7 @@ export default function Settings() {
     setDarkFormColors(sanitizeThemeColors(darkColors, DEFAULT_DARK_COLORS));
   }, [darkColors]);
 
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => {
-      setToastMessage(null);
-    }, 3500);
-  };
+  const showToast = (msg: string) => toast(msg);
 
   const colorFields: { key: keyof ThemeColors; label: string }[] = [
     { key: 'primary_color', label: 'Primary Color' },
@@ -182,7 +187,7 @@ export default function Settings() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to save');
-      showToast('Steadfast & operational defaults saved to SQLite!');
+      showToast('Steadfast & operational defaults saved.');
       fetchLogs();
     } catch (e: any) {
       showToast('Error: ' + e.message);
@@ -279,347 +284,397 @@ export default function Settings() {
   const currentFormColors = activeTab === 'light' ? lightFormColors : darkFormColors;
   const currentDefaults = activeTab === 'light' ? DEFAULT_LIGHT_COLORS : DEFAULT_DARK_COLORS;
 
+  const isCustomized = colorFields.some(
+    (f) => (currentFormColors[f.key] || '').toLowerCase() !== currentDefaults[f.key].toLowerCase()
+  );
+
+  const THEME_CHOICES: { key: ThemePreference; label: string; hint: string; icon: string }[] = [
+    { key: 'light', label: 'Light', hint: 'Soft lavender canvas, white cards', icon: 'light_mode' },
+    { key: 'dark', label: 'Dark', hint: 'Deep plum surfaces, easy at night', icon: 'dark_mode' },
+    { key: 'system', label: 'System', hint: 'Follows your device setting', icon: 'system_mode' },
+  ];
+
+  const credentialInput = (
+    id: string,
+    label: string,
+    value: string,
+    onChange: (v: string) => void,
+    opts: { type?: string; placeholder?: string; mono?: boolean; onFocus?: () => void; className?: string; autoComplete?: string } = {}
+  ) => (
+    <Field label={label} htmlFor={id} className={opts.className}>
+      <input
+        id={id}
+        type={opts.type || 'text'}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onFocus={opts.onFocus}
+        placeholder={opts.placeholder}
+        autoComplete={opts.autoComplete || 'off'}
+        className={cx('ui-input', opts.mono && 'ui-kbd-id')}
+      />
+    </Field>
+  );
+
   return (
-    <div className="p-4 md:p-5 lg:p-6 space-y-gutter relative">
-      {/* Toast Notification */}
-      {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 bg-inverse-surface text-inverse-on-surface px-md py-sm rounded-lg shadow-xl border border-outline-variant flex items-center gap-sm animate-bounce font-body-md">
-          <span className="material-symbols-outlined text-primary text-[20px]">info</span>
-          {toastMessage}
+    <div className="space-y-6">
+      <PageHeader
+        title="Settings"
+        description="Courier integrations, operational defaults, appearance and API activity."
+      />
+
+      <div className="border-b border-outline-variant">
+        <Tabs
+          value={section}
+          onChange={setSection}
+          tabs={[
+            { key: 'integrations', label: 'Integrations', icon: 'api' },
+            { key: 'appearance', label: 'Appearance', icon: 'palette' },
+            { key: 'activity', label: 'API activity', icon: 'analytics', count: logs.length },
+          ] as const}
+        />
+      </div>
+
+      {/* ---------------- Integrations ---------------- */}
+      {section === 'integrations' && (
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+          <Card>
+            <CardHeader
+              icon="local_shipping"
+              title="Pathao"
+              description="Courier API credentials"
+              actions={
+                <div className="flex items-center gap-2.5 text-[13px]">
+                  <span className={cx(!isSandbox ? 'font-semibold text-on-surface' : 'text-on-surface-variant')}>Production</span>
+                  <Switch checked={isSandbox} onChange={() => handleSandboxToggle()} label="Use Pathao sandbox" />
+                  <span className={cx(isSandbox ? 'font-semibold text-on-surface' : 'text-on-surface-variant')}>Sandbox</span>
+                </div>
+              }
+            />
+            <div className="space-y-5 p-5">
+              {isSandbox && <InlineAlert tone="warning">Sandbox mode — bookings will not reach real riders.</InlineAlert>}
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {credentialInput('p-client', 'Client ID', clientId, setClientId, { placeholder: 'P_2938481', mono: true })}
+                {credentialInput('p-secret', 'Secret key', secretKey, setSecretKey, {
+                  type: 'password',
+                  placeholder: '••••••••',
+                  mono: true,
+                  autoComplete: 'new-password',
+                  onFocus: () => {
+                    if (secretKey === '********') setSecretKey('');
+                  },
+                })}
+                {credentialInput('p-user', 'Username', username, setUsername, { placeholder: 'admin_pathao_hq' })}
+                {credentialInput('p-pass', 'Password', password, setPassword, {
+                  type: 'password',
+                  placeholder: '••••••••',
+                  autoComplete: 'new-password',
+                  onFocus: () => {
+                    if (password === '********') setPassword('');
+                  },
+                })}
+                {credentialInput('p-store', 'Store ID', storeId, setStoreId, { placeholder: 'e.g. Dhaka_Central_01', className: 'md:col-span-2' })}
+              </div>
+              <div className="flex flex-col-reverse gap-2 border-t border-outline-variant pt-4 sm:flex-row sm:justify-between">
+                <Button variant="outline" iconLeft="api" onClick={handleTestAPI} isLoading={isTesting} loadingText="Testing…">
+                  Test connection
+                </Button>
+                <Button variant="primary" iconLeft="save" onClick={handleSaveCredentials} isLoading={isSaving} loadingText="Saving…">
+                  Save credentials
+                </Button>
+              </div>
+            </div>
+          </Card>
+
+          <Card>
+            <CardHeader icon="delivery_dining" title="Steadfast & defaults" description="Courier keys, packaging cost and SMS gateway" />
+            <div className="space-y-5 p-5">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {credentialInput('s-key', 'Steadfast API key', steadfastApiKey, setSteadfastApiKey, { placeholder: 'Api-Key', mono: true })}
+                {credentialInput('s-secret', 'Steadfast secret key', steadfastSecretKey, setSteadfastSecretKey, {
+                  type: 'password',
+                  placeholder: 'Secret-Key',
+                  mono: true,
+                  autoComplete: 'new-password',
+                })}
+                <MoneyField id="s-pack" label="Default packaging cost / order" value={defaultPackagingCost} onChange={setDefaultPackagingCost} />
+                {credentialInput('s-sender', 'SMS sender ID / masking', smsSenderId, setSmsSenderId, { placeholder: 'e.g. SHAKHERHAT' })}
+                {credentialInput('s-gw', 'Bulk SMS gateway endpoint', smsGatewayUrl, setSmsGatewayUrl, {
+                  placeholder: 'https://sms-gateway.example.com/api/send',
+                  mono: true,
+                  className: 'md:col-span-2',
+                })}
+              </div>
+              <div className="flex flex-col-reverse gap-2 border-t border-outline-variant pt-4 sm:flex-row sm:justify-between">
+                <Button variant="outline" iconLeft="api" isLoading={isTestingSteadfast} loadingText="Testing…" onClick={handleTestSteadfast}>
+                  Test Steadfast
+                </Button>
+                <Button variant="primary" iconLeft="save" isLoading={isSavingSteadfast} loadingText="Saving…" onClick={handleSaveSteadfastDefaults}>
+                  Save defaults
+                </Button>
+              </div>
+            </div>
+          </Card>
         </div>
       )}
 
-      {/* Page Header */}
-      <header className="flex flex-col md:flex-row md:items-center justify-between gap-md border-b border-outline-variant pb-md">
-        <div>
-          <h2 className="font-headline-lg text-headline-lg font-bold text-on-surface tracking-tight">
-            Settings & Appearance
-          </h2>
-          <p className="font-body-md text-body-md text-on-surface-variant">
-            Manage Pathao Courier API integration credentials and customize Light/Dark mode design themes.
-          </p>
-        </div>
-      </header>
-
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter">
-        <section className="lg:col-span-7 space-y-gutter">
-          {/* Pathao Integration Card */}
-          <div className="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm overflow-hidden">
-            <div>
-              <div className="flex items-center justify-between bg-surface-container-low p-md border-b border-outline-variant">
-                <div className="flex items-center gap-md">
-                  <div className="w-10 h-10 bg-surface rounded-lg flex items-center justify-center border border-outline-variant">
-                    <span className="material-symbols-outlined text-primary">local_shipping</span>
-                  </div>
-                  <div>
-                    <h4 className="font-headline-md text-body-md font-bold text-on-surface">Pathao Integration</h4>
-                    <p className="text-xs text-on-surface-variant">Configure your delivery service credentials</p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-sm">
-                  <span className="font-label-md text-on-surface-variant">Production</span>
-                  <button onClick={handleSandboxToggle} className={`w-10 h-5 rounded-full relative p-[2px] transition-colors ${isSandbox ? 'bg-primary' : 'bg-outline-variant'}`}>
-                    <div className={`w-4 h-4 bg-white rounded-full transition-transform ${isSandbox ? 'translate-x-5' : ''}`}></div>
+      {/* ---------------- Appearance ---------------- */}
+      {section === 'appearance' && (
+        <div className="space-y-6">
+          <Card>
+            <CardHeader icon="palette" title="Theme" description="Saved on this device and applied instantly." />
+            <div role="radiogroup" aria-label="Theme" className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-3">
+              {THEME_CHOICES.map((c) => {
+                const active = preference === c.key;
+                return (
+                  <button
+                    key={c.key}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => setPreference(c.key)}
+                    className={cx(
+                      'group rounded-2xl border p-2 text-left transition-[border-color,box-shadow] duration-150',
+                      active ? 'border-primary ring-2 ring-primary/25' : 'border-outline-variant hover:border-outline'
+                    )}
+                  >
+                    <ThemePreview kind={c.key} />
+                    <div className="flex items-start justify-between gap-3 px-2 pb-1.5 pt-3">
+                      <div>
+                        <p className="flex items-center gap-2 text-sm font-semibold text-on-surface">
+                          <Icon name={c.icon} size={15} className="text-on-surface-variant" />
+                          {c.label}
+                        </p>
+                        <p className="mt-0.5 text-xs text-on-surface-variant">{c.hint}</p>
+                      </div>
+                      <span
+                        aria-hidden="true"
+                        className={cx(
+                          'mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border',
+                          active ? 'border-brand bg-brand text-on-brand' : 'border-outline'
+                        )}
+                      >
+                        {active && <Icon name="check" size={12} strokeWidth={3} />}
+                      </span>
+                    </div>
                   </button>
-                  <span className="font-label-md text-on-surface-variant">Sandbox</span>
-                </div>
-              </div>
-              <div className="p-lg space-y-lg">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-md">
-                  <div className="space-y-base">
-                    <label className="font-label-md text-on-surface-variant">Client ID</label>
-                    <input value={clientId} onChange={e => setClientId(e.target.value)} className="w-full bg-surface text-on-surface border border-outline-variant rounded-lg p-sm font-data-mono text-data-mono focus:ring-2 focus:ring-primary" type="text" placeholder="P_2938481" />
-                  </div>
-                  <div className="space-y-base">
-                    <label className="font-label-md text-on-surface-variant">Secret Key</label>
-                    <input value={secretKey} onChange={e => setSecretKey(e.target.value)} onFocus={() => { if(secretKey === '********') setSecretKey('') }} className="w-full bg-surface text-on-surface border border-outline-variant rounded-lg p-sm font-data-mono text-data-mono focus:ring-2 focus:ring-primary" type="password" placeholder="********" />
-                  </div>
-                  <div className="space-y-base">
-                    <label className="font-label-md text-on-surface-variant">Username</label>
-                    <input value={username} onChange={e => setUsername(e.target.value)} className="w-full bg-surface text-on-surface border border-outline-variant rounded-lg p-sm font-body-md focus:ring-2 focus:ring-primary" type="text" placeholder="admin_pathao_hq" />
-                  </div>
-                  <div className="space-y-base">
-                    <label className="font-label-md text-on-surface-variant">Password</label>
-                    <input value={password} onChange={e => setPassword(e.target.value)} onFocus={() => { if(password === '********') setPassword('') }} className="w-full bg-surface text-on-surface border border-outline-variant rounded-lg p-sm font-body-md focus:ring-2 focus:ring-primary" type="password" placeholder="********" />
-                  </div>
-                  <div className="md:col-span-2 space-y-base">
-                    <label className="font-label-md text-on-surface-variant">Store ID</label>
-                    <input value={storeId} onChange={e => setStoreId(e.target.value)} className="w-full bg-surface text-on-surface border border-outline-variant rounded-lg p-sm font-body-md focus:ring-2 focus:ring-primary" placeholder="e.g. Dhaka_Central_01" type="text" />
-                  </div>
-                </div>
-                <div className="flex justify-between items-center pt-md border-t border-outline-variant">
-                  <Button 
-                    variant="secondary"
-                    size="md"
-                    iconLeft="api"
-                    onClick={handleTestAPI}
-                    isLoading={isTesting}
-                    loadingText="Testing..."
-                  >
-                    Test API
-                  </Button>
-                  <Button 
-                    variant="primary"
-                    size="md"
-                    onClick={handleSaveCredentials}
-                    isLoading={isSaving}
-                    loadingText="Saving..."
-                  >
-                    Save Credentials
-                  </Button>
-                </div>
-              </div>
+                );
+              })}
             </div>
-          </div>
+          </Card>
 
-          {/* Steadfast Courier & Operational Defaults Card */}
-          <div className="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm overflow-hidden">
-            <div className="flex items-center justify-between bg-surface-container-low p-md border-b border-outline-variant">
-              <div className="flex items-center gap-md">
-                <div className="w-10 h-10 bg-surface rounded-lg flex items-center justify-center border border-outline-variant">
-                  <span className="material-symbols-outlined text-blue-500">delivery_dining</span>
-                </div>
-                <div>
-                  <h4 className="font-headline-md text-body-md font-bold text-on-surface">Steadfast Courier & Cost Defaults</h4>
-                  <p className="text-xs text-on-surface-variant">Configure Steadfast API keys, default packaging cost, and SMS gateway (SQLite)</p>
-                </div>
-              </div>
-              <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-blue-500/15 text-blue-500 uppercase">Steadfast + SMS</span>
-            </div>
-            <div className="p-lg space-y-md">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-md">
-                <div>
-                  <label className="font-label-md text-on-surface-variant text-xs">Steadfast API Key</label>
-                  <input
-                    value={steadfastApiKey}
-                    onChange={(e) => setSteadfastApiKey(e.target.value)}
-                    placeholder="Enter Steadfast Api-Key"
-                    className="w-full mt-1 bg-surface text-on-surface border border-outline-variant rounded-lg p-sm font-data-mono text-sm"
-                    type="text"
-                  />
-                </div>
-                <div>
-                  <label className="font-label-md text-on-surface-variant text-xs">Steadfast Secret Key</label>
-                  <input
-                    value={steadfastSecretKey}
-                    onChange={(e) => setSteadfastSecretKey(e.target.value)}
-                    placeholder="Enter Steadfast Secret-Key"
-                    className="w-full mt-1 bg-surface text-on-surface border border-outline-variant rounded-lg p-sm font-data-mono text-sm"
-                    type="password"
-                  />
-                </div>
-                <div>
-                  <label className="font-label-md text-on-surface-variant text-xs">Default Packaging Cost / Order (৳)</label>
-                  <input
-                    value={defaultPackagingCost}
-                    onChange={(e) => setDefaultPackagingCost(e.target.value)}
-                    className="w-full mt-1 bg-surface text-on-surface border border-outline-variant rounded-lg p-sm font-data-mono text-sm"
-                    type="number"
-                  />
-                </div>
-                <div>
-                  <label className="font-label-md text-on-surface-variant text-xs">SMS Sender ID / Masking</label>
-                  <input
-                    value={smsSenderId}
-                    onChange={(e) => setSmsSenderId(e.target.value)}
-                    placeholder="e.g. SHAKHERHAT"
-                    className="w-full mt-1 bg-surface text-on-surface border border-outline-variant rounded-lg p-sm text-sm"
-                    type="text"
-                  />
-                </div>
-                <div className="md:col-span-2">
-                  <label className="font-label-md text-on-surface-variant text-xs">Bulk SMS Gateway Endpoint (Optional)</label>
-                  <input
-                    value={smsGatewayUrl}
-                    onChange={(e) => setSmsGatewayUrl(e.target.value)}
-                    placeholder="https://sms-gateway.example.com/api/send"
-                    className="w-full mt-1 bg-surface text-on-surface border border-outline-variant rounded-lg p-sm font-data-mono text-sm"
-                    type="text"
-                  />
-                </div>
-              </div>
-              <div className="flex justify-between items-center pt-md border-t border-outline-variant">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  iconLeft="api"
-                  isLoading={isTestingSteadfast}
-                  loadingText="Testing..."
-                  onClick={handleTestSteadfast}
-                >
-                  Test Steadfast
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  iconLeft="save"
-                  isLoading={isSavingSteadfast}
-                  loadingText="Saving..."
-                  onClick={handleSaveSteadfastDefaults}
-                >
-                  Save Defaults
-                </Button>
-              </div>
-            </div>
-          </div>
-
-          {/* Appearance Section - Dual Theme (Light & Dark) Editor */}
-          <div className="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm overflow-hidden">
-            <div className="flex items-center justify-between bg-surface-container-low p-md border-b border-outline-variant">
-              <div className="flex items-center gap-md">
-                <div className="w-10 h-10 bg-surface rounded-lg flex items-center justify-center border border-outline-variant">
-                  <span className="material-symbols-outlined text-primary">palette</span>
-                </div>
-                <div>
-                  <h4 className="font-headline-md text-body-md font-bold text-on-surface">Appearance & Themes</h4>
-                  <p className="text-xs text-on-surface-variant">Customize Light and Dark mode color schemes with live preview</p>
-                </div>
-              </div>
-              <span className="font-label-md px-sm py-[2px] rounded bg-primary/10 text-primary font-bold uppercase">
-                {activeTab} Theme
+          <Card>
+            <button
+              type="button"
+              onClick={() => setShowCustomizer((v) => !v)}
+              aria-expanded={showCustomizer}
+              className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left"
+            >
+              <span className="flex items-center gap-3">
+                <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary-soft text-primary">
+                  <Icon name="palette" size={18} />
+                </span>
+                <span>
+                  <span className="block text-[15px] font-semibold text-on-surface">Advanced: custom colors</span>
+                  <span className="block text-[13px] text-on-surface-variant">
+                    Override individual tokens. The Shakherhat brand palette is the default.
+                  </span>
+                </span>
               </span>
-            </div>
+              <Icon name="chevron_down" size={18} className={cx('text-on-surface-variant transition-transform', showCustomizer && 'rotate-180')} />
+            </button>
 
-            {/* Mode Tab Switcher */}
-            <div className="flex border-b border-outline-variant bg-surface-container-low px-md pt-sm gap-sm">
-              <button
-                type="button"
-                onClick={() => setActiveTab('light')}
-                className={`flex items-center gap-2 px-md py-sm font-label-md rounded-t-lg transition-colors border-b-2 cursor-pointer ${
-                  activeTab === 'light' 
-                    ? 'border-primary text-primary bg-surface font-bold shadow-sm' 
-                    : 'border-transparent text-on-surface-variant hover:text-on-surface'
-                }`}
-              >
-                <span className="material-symbols-outlined text-[18px]">light_mode</span>
-                Light Theme
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('dark')}
-                className={`flex items-center gap-2 px-md py-sm font-label-md rounded-t-lg transition-colors border-b-2 cursor-pointer ${
-                  activeTab === 'dark' 
-                    ? 'border-primary text-primary bg-surface font-bold shadow-sm' 
-                    : 'border-transparent text-on-surface-variant hover:text-on-surface'
-                }`}
-              >
-                <span className="material-symbols-outlined text-[18px]">dark_mode</span>
-                Dark Theme
-              </button>
-            </div>
-
-            <div className="p-lg space-y-lg">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-md">
-                {colorFields.map((field) => {
-                  const currentValue = currentFormColors[field.key] || currentDefaults[field.key];
-                  return (
-                    <div key={field.key} className="space-y-xs">
-                      <label className="font-label-md text-on-surface-variant flex items-center justify-between">
-                        <span>{field.label}</span>
-                        <span className="font-data-mono text-[11px] uppercase opacity-70">{currentValue}</span>
-                      </label>
-                      <div className="flex items-center gap-xs">
-                        <div className="relative shrink-0">
+            {showCustomizer && (
+              <div className="border-t border-outline-variant">
+                <div className="flex flex-col gap-3 px-5 pt-4 sm:flex-row sm:items-center sm:justify-between">
+                  <SegmentedControl
+                    ariaLabel="Theme to customize"
+                    value={activeTab}
+                    onChange={setActiveTab}
+                    options={[
+                      { key: 'light', label: 'Light theme', icon: 'light_mode' },
+                      { key: 'dark', label: 'Dark theme', icon: 'dark_mode' },
+                    ] as const}
+                  />
+                  {isCustomized ? <Badge tone="accent" dot>Customized</Badge> : <Badge tone="primary" dot>Brand default</Badge>}
+                </div>
+                {activeTab !== theme && (
+                  <div className="px-5 pt-4">
+                    <InlineAlert tone="info">
+                      Live preview shows when the {activeTab} theme is active. Switch the theme above to preview these colors.
+                    </InlineAlert>
+                  </div>
+                )}
+                <div className="grid grid-cols-1 gap-x-5 gap-y-4 p-5 sm:grid-cols-2 xl:grid-cols-3">
+                  {colorFields.map((field) => {
+                    const currentValue = currentFormColors[field.key] || currentDefaults[field.key];
+                    const changed = currentValue.toLowerCase() !== currentDefaults[field.key].toLowerCase();
+                    return (
+                      <div key={field.key}>
+                        <label className="ui-label flex items-center justify-between" htmlFor={`clr-${field.key}`}>
+                          <span>{field.label}</span>
+                          {changed && <span className="text-[11px] font-semibold text-accent-fg">edited</span>}
+                        </label>
+                        <div className="flex items-center gap-2">
                           <input
                             type="color"
+                            value={/^#([A-Fa-f0-9]{6})$/.test(currentValue) ? currentValue : currentDefaults[field.key]}
+                            onChange={(e) => handleColorChange(activeTab, field.key, e.target.value)}
+                            aria-label={`Pick ${field.label}`}
+                            className="h-10 w-10 shrink-0 cursor-pointer overflow-hidden rounded-lg border border-outline bg-transparent p-0.5"
+                          />
+                          <input
+                            id={`clr-${field.key}`}
+                            type="text"
                             value={currentValue}
                             onChange={(e) => handleColorChange(activeTab, field.key, e.target.value)}
-                            className="w-10 h-10 rounded-lg cursor-pointer border border-outline-variant bg-transparent p-0 overflow-hidden"
-                            title={`Pick ${field.label}`}
+                            className="ui-input ui-kbd-id uppercase"
+                            placeholder="#000000"
                           />
                         </div>
-                        <input
-                          type="text"
-                          value={currentValue}
-                          onChange={(e) => handleColorChange(activeTab, field.key, e.target.value)}
-                          className="flex-1 bg-surface text-on-surface border border-outline-variant rounded-lg p-sm font-data-mono text-data-mono uppercase focus:ring-2 focus:ring-primary"
-                          placeholder="#000000"
-                        />
-                        <div
-                          className="w-8 h-8 rounded-lg border border-outline-variant shadow-inner shrink-0"
-                          style={{ backgroundColor: currentValue }}
-                          title="Live Swatch Preview"
-                        />
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="flex justify-between items-center pt-md border-t border-outline-variant">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="md"
-                  iconLeft="restart_alt"
-                  onClick={() => handleResetTheme(activeTab)}
-                  isLoading={isResettingTheme}
-                  loadingText="Resetting..."
-                >
-                  Reset {activeTab === 'light' ? 'Light' : 'Dark'} Theme
-                </Button>
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="md"
-                  onClick={() => handleSaveTheme(activeTab)}
-                  isLoading={isSavingTheme}
-                  loadingText="Saving Theme..."
-                >
-                  Save {activeTab === 'light' ? 'Light' : 'Dark'} Theme
-                </Button>
-              </div>
-            </div>
-          </div>
-
-        </section>
-
-        {/* Pathao Operational Logs Card */}
-        <section className="lg:col-span-5 h-full flex flex-col">
-          <div className="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm flex flex-col flex-1 overflow-hidden max-h-[800px]">
-            <div className="p-md border-b border-outline-variant flex items-center justify-between bg-surface-container-low">
-              <h3 className="font-headline-md text-body-md font-bold flex items-center gap-sm text-on-surface">
-                <span className="material-symbols-outlined text-primary">analytics</span>
-                Pathao Api Operational
-              </h3>
-              <Button variant="ghost" size="sm" iconOnly iconLeft="refresh" onClick={fetchLogs} title="Refresh Logs" />
-            </div>
-            <div className="flex-1 overflow-y-auto custom-scrollbar p-lg space-y-xl relative">
-              <div className="absolute left-lg top-lg bottom-lg w-px bg-outline-variant ml-[11px]"></div>
-              
-              {logs.length === 0 ? (
-                <div className="text-center text-on-surface-variant py-xl relative z-10 bg-surface-container-lowest">
-                  No logs found.
+                    );
+                  })}
                 </div>
-              ) : logs.map((log, index) => (
-                <div key={log.id || index} className="relative pl-xl">
-                  <div className={`absolute left-0 top-1 w-6 h-6 rounded-full bg-surface border-2 flex items-center justify-center z-10 ${log.status === 'ERROR' ? 'border-error' : 'border-success'}`}>
-                    <div className={`w-2 h-2 rounded-full ${log.status === 'ERROR' ? 'bg-error animate-pulse' : 'bg-success'}`}></div>
-                  </div>
-                  <div className="space-y-sm">
-                    <div className="flex items-center justify-between">
-                      <span className={`font-label-md px-sm py-[2px] rounded border ${log.status === 'ERROR' ? 'text-error bg-error-container/40 border-error/30' : 'text-success bg-success/10 dark:bg-success/20 border-success/20 dark:border-success/40'}`}>
-                        {log.action}
-                      </span>
-                      <span className="font-data-mono text-xs text-on-surface-variant">
-                        {new Date(log.created_at).toLocaleTimeString()}
-                      </span>
-                    </div>
-                    <div className={`p-sm rounded-lg border overflow-x-auto ${log.status === 'ERROR' ? 'bg-error-container/20 border-error/20' : 'bg-surface-container-low border-outline-variant/50'}`}>
-                      <p className={`text-xs font-body-md ${log.status === 'ERROR' ? 'text-error font-bold' : 'text-success font-bold'}`}>
-                        {log.status === 'ERROR' ? 'Error' : 'Success'}
-                      </p>
-                      <pre className={`text-[10px] mt-xs whitespace-pre-wrap font-data-mono ${log.status === 'ERROR' ? 'text-on-error-container' : 'text-on-surface-variant'}`}>
-                        {log.details}
-                      </pre>
-                    </div>
-                  </div>
+                <div className="flex flex-col-reverse gap-2 border-t border-outline-variant bg-surface-container-low px-5 py-3.5 sm:flex-row sm:justify-between">
+                  <Button variant="outline" iconLeft="restart_alt" onClick={() => handleResetTheme(activeTab)} isLoading={isResettingTheme} loadingText="Resetting…">
+                    Reset to brand defaults
+                  </Button>
+                  <Button variant="primary" iconLeft="save" onClick={() => handleSaveTheme(activeTab)} isLoading={isSavingTheme} loadingText="Saving…">
+                    Save {activeTab} theme
+                  </Button>
                 </div>
-              ))}
-            </div>
-          </div>
-        </section>
+              </div>
+            )}
+          </Card>
+        </div>
+      )}
+
+      {/* ---------------- Activity log ---------------- */}
+      {section === 'activity' && (
+        <Card>
+          <CardHeader
+            icon="analytics"
+            title="Courier API activity"
+            description="Most recent Pathao & Steadfast calls and settings changes"
+            actions={
+              <Button variant="outline" size="sm" iconLeft="refresh" onClick={fetchLogs}>
+                Refresh
+              </Button>
+            }
+          />
+          {logs.length === 0 ? (
+            <EmptyState icon="analytics" title="No activity yet" description="Test a connection or save credentials to see entries here." />
+          ) : (
+            <ol className="custom-scrollbar max-h-[70vh] overflow-y-auto p-5">
+              {logs.map((log, index) => {
+                const isError = log.status === 'ERROR';
+                return (
+                  <li key={log.id || index} className="relative flex gap-4 pb-6 last:pb-0">
+                    {index < logs.length - 1 && <span aria-hidden="true" className="absolute left-[11px] top-7 bottom-0 w-px bg-outline-variant" />}
+                    <span
+                      className={cx(
+                        'relative z-10 mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full',
+                        isError ? 'bg-error/12 text-error' : 'bg-success/12 text-success'
+                      )}
+                    >
+                      <Icon name={isError ? 'error' : 'check'} size={13} strokeWidth={2.5} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="flex items-center gap-2 text-[13px] font-semibold text-on-surface">
+                          {humanizeAction(log.action)}
+                          <Badge tone={isError ? 'error' : 'success'}>{isError ? 'Error' : 'Success'}</Badge>
+                        </p>
+                        <time className="text-xs tabular-nums text-on-surface-variant" dateTime={log.created_at}>
+                          {parseSqliteDate(log.created_at).toLocaleString()}
+                        </time>
+                      </div>
+                      {log.details && (
+                        <pre className="custom-scrollbar mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-surface-container-low p-3 font-mono text-[11.5px] leading-relaxed text-on-surface-variant">
+                          {log.details}
+                        </pre>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+        </Card>
+      )}
+    </div>
+  );
+}
+
+/** Miniature UI used in the theme picker. */
+function ThemePreview({ kind }: { kind: ThemePreference }) {
+  const light = (
+    <div className="flex h-full w-full gap-1.5 bg-[#F7F5FA] p-2">
+      <div className="w-1/4 space-y-1 rounded-md bg-white p-1.5 ring-1 ring-[#E8E2ED]">
+        <div className="h-1.5 w-full rounded-full bg-[#6F3E9E]" />
+        <div className="h-1.5 w-3/4 rounded-full bg-[#E9E2F0]" />
+        <div className="h-1.5 w-2/3 rounded-full bg-[#E9E2F0]" />
+      </div>
+      <div className="flex-1 space-y-1.5">
+        <div className="flex gap-1.5">
+          <div className="h-6 flex-1 rounded-md bg-white ring-1 ring-[#E8E2ED]" />
+          <div className="h-6 flex-1 rounded-md bg-white ring-1 ring-[#E8E2ED]" />
+        </div>
+        <div className="flex h-10 items-end gap-1 rounded-md bg-white p-1.5 ring-1 ring-[#E8E2ED]">
+          {[40, 70, 55, 90, 65].map((h, i) => (
+            <span key={i} className="flex-1 rounded-t-sm bg-[#6F3E9E]" style={{ height: `${h}%` }} />
+          ))}
+        </div>
+        <div className="ml-auto h-2.5 w-10 rounded-full bg-[#FF6B0B]" />
       </div>
     </div>
   );
+  const dark = (
+    <div className="flex h-full w-full gap-1.5 bg-[#17141C] p-2">
+      <div className="w-1/4 space-y-1 rounded-md bg-[#211D27] p-1.5 ring-1 ring-[#39313F]">
+        <div className="h-1.5 w-full rounded-full bg-[#C7A4EA]" />
+        <div className="h-1.5 w-3/4 rounded-full bg-[#352640]" />
+        <div className="h-1.5 w-2/3 rounded-full bg-[#352640]" />
+      </div>
+      <div className="flex-1 space-y-1.5">
+        <div className="flex gap-1.5">
+          <div className="h-6 flex-1 rounded-md bg-[#211D27] ring-1 ring-[#39313F]" />
+          <div className="h-6 flex-1 rounded-md bg-[#211D27] ring-1 ring-[#39313F]" />
+        </div>
+        <div className="flex h-10 items-end gap-1 rounded-md bg-[#211D27] p-1.5 ring-1 ring-[#39313F]">
+          {[40, 70, 55, 90, 65].map((h, i) => (
+            <span key={i} className="flex-1 rounded-t-sm bg-[#7C49AE]" style={{ height: `${h}%` }} />
+          ))}
+        </div>
+        <div className="ml-auto h-2.5 w-10 rounded-full bg-[#FF6B0B]" />
+      </div>
+    </div>
+  );
+  return (
+    <div aria-hidden="true" className="relative h-24 overflow-hidden rounded-xl ring-1 ring-outline-variant">
+      {kind === 'light' && light}
+      {kind === 'dark' && dark}
+      {kind === 'system' && (
+        <>
+          {light}
+          <div className="absolute inset-0" style={{ clipPath: 'polygon(55% 0, 100% 0, 100% 100%, 45% 100%)' }}>
+            {dark}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** "SAVE_STEADFAST_DEFAULTS" → "Save steadfast defaults" */
+function humanizeAction(action: string) {
+  const s = String(action || '').replace(/_/g, ' ').toLowerCase().trim();
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : 'Activity';
+}
+
+/** SQLite CURRENT_TIMESTAMP is UTC without a zone marker; mark it as UTC so local time is correct. */
+function parseSqliteDate(value: string) {
+  if (!value) return new Date(NaN);
+  const hasZone = /[zZ]|[+-]\d{2}:?\d{2}$/.test(value);
+  return new Date(hasZone ? value : `${value.replace(' ', 'T')}Z`);
 }

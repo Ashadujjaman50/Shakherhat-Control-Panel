@@ -1,5 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import Button from '../components/ui/Button.js';
+import Icon from '../components/ui/Icon.js';
+import {
+  Avatar, Card, CardHeader, EmptyState, Field, Modal, PageHeader, SearchInput, SegmentedControl, StatusBadge,
+  TableSkeleton,
+} from '../components/ui/primitives.js';
+import { useFeedback } from '../components/ui/feedback.js';
 import { formatBDT } from '../utils/orderHelpers.js';
 
 interface CustomerAggregate {
@@ -27,12 +33,8 @@ export default function Customers() {
     'প্রিয় {name}, শাখেরহাট থেকে আপনার জন্য বিশেষ অফার! আজই অর্ডার করুন আর পান আকর্ষণীয় ডিসকাউন্ট।'
   );
   const [sendingCampaign, setSendingCampaign] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
-
-  const showToast = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), 4000);
-  };
+  const { toast } = useFeedback();
+  const showToast = (msg: string) => toast(msg);
 
   const loadDirectory = (seg = segment, q = search) => {
     setLoading(true);
@@ -119,189 +121,189 @@ export default function Customers() {
     }
   };
 
+  const allSelected = customers.length > 0 && selectedPhones.size === customers.length;
+  const smsSegments = Math.max(1, Math.ceil(smsText.length / (/[^\u0000-\u007f]/.test(smsText) ? 70 : 160)));
+
   return (
-    <div className="p-4 md:p-5 lg:p-6 space-y-lg">
-      <div className="flex flex-wrap items-center justify-between gap-md">
-        <div>
-          <h2 className="font-headline-lg text-headline-md md:text-headline-lg text-on-surface">
-            Customer Phone Directory & SMS Campaigns
-          </h2>
-          <p className="text-sm text-on-surface-variant">
-            Collect verified customer phone numbers from successful orders for promotional SMS blasts
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-sm">
-          <Button variant="outline" size="sm" iconLeft="content_copy" onClick={copyPhoneNumbers} disabled={targetList.length === 0}>
-            Copy {targetList.length} Numbers
-          </Button>
-          <Button variant="secondary" size="sm" iconLeft="download" onClick={exportSmsCsv} disabled={targetList.length === 0}>
-            Export SMS CSV
-          </Button>
-          <Button variant="primary" size="sm" iconLeft="sms" onClick={() => setShowSmsModal(true)} disabled={targetList.length === 0}>
-            Compose SMS Campaign
-          </Button>
-        </div>
-      </div>
+    <div className="space-y-6">
+      <PageHeader
+        title="Customers & SMS"
+        description="A verified phone directory built from real orders — segment it and prepare SMS offer campaigns."
+        actions={
+          <>
+            <Button variant="outline" size="sm" iconLeft="content_copy" onClick={copyPhoneNumbers} disabled={targetList.length === 0}>
+              Copy {targetList.length} numbers
+            </Button>
+            <Button variant="outline" size="sm" iconLeft="download" onClick={exportSmsCsv} disabled={targetList.length === 0}>
+              Export CSV
+            </Button>
+            <Button variant="accent" size="sm" iconLeft="sms" onClick={() => setShowSmsModal(true)} disabled={targetList.length === 0}>
+              Compose SMS
+            </Button>
+          </>
+        }
+      />
 
-      <section className="bg-surface-container-lowest border border-outline-variant rounded-xl p-md shadow-sm flex flex-wrap items-center justify-between gap-md">
-        <div className="flex flex-wrap gap-xs">
-          {(
-            [
-              { key: 'delivered', label: 'Successful Orders (Delivered)' },
-              { key: 'all', label: 'All Customers' },
-              { key: 'repeat', label: 'Repeat Buyers (2+)' },
-              { key: 'cancelled', label: 'Cancelled / Returned' },
-            ] as const
-          ).map((s) => (
-            <button
-              key={s.key}
-              type="button"
-              onClick={() => setSegment(s.key)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                segment === s.key
-                  ? 'bg-primary text-on-primary shadow-sm'
-                  : 'bg-surface border border-outline-variant text-on-surface-variant hover:text-on-surface'
-              }`}
-            >
-              {s.label}
-            </button>
-          ))}
+      <Card className="overflow-hidden">
+        <div className="flex flex-col gap-3 border-b border-outline-variant p-4 lg:flex-row lg:items-center lg:justify-between">
+          <SegmentedControl
+            ariaLabel="Customer segment"
+            value={segment}
+            onChange={setSegment}
+            options={[
+              { key: 'delivered', label: 'Delivered orders' },
+              { key: 'all', label: 'All customers' },
+              { key: 'repeat', label: 'Repeat buyers (2+)' },
+              { key: 'cancelled', label: 'Cancelled / returned' },
+            ] as const}
+          />
+          <SearchInput value={search} onChange={setSearch} placeholder="Search phone, name or city" className="lg:w-80" />
         </div>
 
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search phone number, name, or city..."
-          className="w-full sm:w-72 bg-surface border border-outline-variant rounded-lg px-3 py-1.5 text-sm focus:ring-2 focus:ring-primary"
-        />
-      </section>
+        {selectedPhones.size > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-outline-variant bg-primary-soft/50 px-4 py-2.5 text-[13px]">
+            <span className="font-medium text-on-primary-soft dark:text-on-surface">
+              {selectedPhones.size} customer{selectedPhones.size > 1 ? 's' : ''} selected — actions apply to the selection
+            </span>
+            <Button variant="link" size="sm" onClick={() => setSelectedPhones(new Set())}>
+              Clear selection
+            </Button>
+          </div>
+        )}
 
-      <section className="bg-surface rounded-xl border border-outline-variant shadow-sm overflow-hidden">
-        <div className="overflow-x-auto custom-scrollbar">
-          <table className="w-full text-left border-collapse text-sm">
-            <thead className="bg-theme-table-header border-b border-theme-table-border">
+        <div className="custom-scrollbar overflow-x-auto">
+          <table className="ui-table min-w-[900px]">
+            <thead>
               <tr>
-                <th className="p-md text-center w-10">
-                  <input
-                    type="checkbox"
-                    checked={customers.length > 0 && selectedPhones.size === customers.length}
-                    onChange={(e) => toggleSelectAll(e.target.checked)}
-                    className="rounded border-outline-variant text-primary w-4 h-4"
-                  />
+                <th className="w-12 !pr-0">
+                  <input type="checkbox" aria-label="Select all customers" checked={allSelected} onChange={(e) => toggleSelectAll(e.target.checked)} />
                 </th>
-                <th className="p-md font-bold">Customer Name</th>
-                <th className="p-md font-bold">Mobile Number</th>
-                <th className="p-md font-bold">City / Address</th>
-                <th className="p-md font-bold">Delivered</th>
-                <th className="p-md font-bold">Total Orders</th>
-                <th className="p-md font-bold">Delivered Spend</th>
-                <th className="p-md font-bold">Last Order</th>
+                <th>Customer</th>
+                <th>Mobile</th>
+                <th>City / address</th>
+                <th className="num">Delivered</th>
+                <th className="num">Total orders</th>
+                <th className="num">Delivered spend</th>
+                <th>Last order</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-outline-variant">
+            <tbody>
               {loading ? (
-                <tr><td colSpan={8} className="p-xl text-center text-on-surface-variant">Loading customer directory...</td></tr>
-              ) : customers.map((c) => (
-                <tr key={c.phone} className="hover:bg-surface-container-high">
-                  <td className="p-md text-center">
-                    <input
-                      type="checkbox"
-                      checked={selectedPhones.has(c.phone)}
-                      onChange={() => toggleOne(c.phone)}
-                      className="rounded border-outline-variant text-primary w-4 h-4"
-                    />
-                  </td>
-                  <td className="p-md font-bold">{c.name}</td>
-                  <td className="p-md font-data-mono font-bold text-primary">{c.phone}</td>
-                  <td className="p-md text-xs text-on-surface-variant max-w-xs truncate">{c.city !== 'N/A' ? `${c.city} — ` : ''}{c.address}</td>
-                  <td className="p-md font-data-mono text-success font-bold">{c.deliveredOrders}</td>
-                  <td className="p-md font-data-mono">{c.totalOrders}</td>
-                  <td className="p-md font-data-mono font-bold">{formatBDT(c.totalSpent)}</td>
-                  <td className="p-md font-data-mono text-xs">{c.lastOrderDate || '—'}</td>
-                </tr>
-              ))}
-              {!loading && customers.length === 0 && (
-                <tr><td colSpan={8} className="p-xl text-center text-on-surface-variant">No customers match this filter.</td></tr>
+                <TableSkeleton rows={8} cols={8} />
+              ) : (
+                customers.map((c) => (
+                  <tr key={c.phone} data-selected={selectedPhones.has(c.phone)}>
+                    <td className="!pr-0">
+                      <input type="checkbox" aria-label={`Select ${c.name}`} checked={selectedPhones.has(c.phone)} onChange={() => toggleOne(c.phone)} />
+                    </td>
+                    <td>
+                      <div className="flex items-center gap-2.5">
+                        <Avatar name={c.name} size={28} />
+                        <span className="max-w-[200px] truncate font-medium">{c.name}</span>
+                      </div>
+                    </td>
+                    <td>
+                      <a href={`tel:${c.phone}`} className="tabular-nums text-primary hover:underline">{c.phone}</a>
+                    </td>
+                    <td className="max-w-xs truncate text-xs text-on-surface-variant">
+                      {c.city !== 'N/A' ? `${c.city} — ` : ''}
+                      {c.address}
+                    </td>
+                    <td className="num font-semibold text-success">{c.deliveredOrders}</td>
+                    <td className="num">{c.totalOrders}</td>
+                    <td className="num font-semibold">{formatBDT(c.totalSpent)}</td>
+                    <td className="whitespace-nowrap tabular-nums text-xs text-on-surface-variant">{c.lastOrderDate || '—'}</td>
+                  </tr>
+                ))
               )}
             </tbody>
           </table>
+          {!loading && customers.length === 0 && (
+            <EmptyState icon="groups" title="No customers match this filter" description="Try another segment or search term." />
+          )}
         </div>
-      </section>
+        {!loading && customers.length > 0 && (
+          <div className="border-t border-outline-variant bg-surface-container-low px-4 py-3 text-[13px] text-on-surface-variant">
+            <span className="font-semibold tabular-nums text-on-surface">{customers.length.toLocaleString()}</span> customers in this segment
+          </div>
+        )}
+      </Card>
 
       {campaigns.length > 0 && (
-        <section className="bg-surface-container-lowest border border-outline-variant rounded-xl p-md shadow-sm space-y-sm">
-          <h3 className="font-headline-md font-bold text-sm">Recent SMS Campaigns (SQLite Log)</h3>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-sm text-xs">
+        <Card>
+          <CardHeader title="Recent SMS campaigns" description="Your latest saved and sent campaigns" icon="sms" />
+          <ul className="grid grid-cols-1 gap-3 p-5 md:grid-cols-2 xl:grid-cols-3">
             {campaigns.slice(0, 6).map((cmp) => (
-              <div key={cmp.id} className="p-sm rounded-lg border border-outline-variant bg-surface flex justify-between items-center">
-                <div>
-                  <p className="font-bold">{cmp.title}</p>
-                  <p className="text-on-surface-variant">{cmp.recipient_count} recipients • {cmp.segment}</p>
+              <li key={cmp.id} className="flex items-start justify-between gap-3 rounded-xl border border-outline-variant p-4">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-semibold text-on-surface">{cmp.title}</p>
+                  <p className="mt-0.5 text-xs text-on-surface-variant">
+                    <span className="tabular-nums">{cmp.recipient_count}</span> recipients · {cmp.segment}
+                  </p>
                 </div>
-                <span className="px-2 py-0.5 rounded bg-primary/15 text-primary font-bold uppercase">{cmp.status}</span>
-              </div>
+                <StatusBadge status={cmp.status} />
+              </li>
             ))}
-          </div>
-        </section>
+          </ul>
+        </Card>
       )}
 
-      {showSmsModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-black/60 backdrop-blur-md" onClick={() => setShowSmsModal(false)} />
-          <div className="relative w-full max-w-xl bg-surface rounded-2xl border border-outline-variant shadow-2xl overflow-hidden">
-            <div className="p-lg border-b border-outline-variant flex justify-between items-center bg-surface-container-low">
-              <h3 className="font-headline-md font-bold">SMS Offer Campaign Composer</h3>
-              <Button variant="ghost" size="sm" iconOnly iconLeft="close" onClick={() => setShowSmsModal(false)} />
-            </div>
-            <div className="p-lg space-y-md text-sm">
-              <div className="flex justify-between items-center bg-primary/10 border border-primary/30 p-sm rounded-lg">
-                <span>Selected Recipients</span>
-                <span className="font-data-mono font-bold text-primary">{targetList.length} customers</span>
+      <Modal
+        open={showSmsModal}
+        onClose={() => setShowSmsModal(false)}
+        size="lg"
+        title="Compose SMS campaign"
+        description={
+          <>
+            Sending to <span className="font-semibold tabular-nums text-on-surface">{targetList.length}</span>{' '}
+            {selectedPhones.size > 0 ? 'selected customers' : 'customers in this segment'}
+          </>
+        }
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setShowSmsModal(false)}>Cancel</Button>
+            <Button variant="accent" iconLeft="send" isLoading={sendingCampaign} loadingText="Saving…" onClick={handleCreateCampaign}>
+              Save & send to {targetList.length}
+            </Button>
+          </>
+        }
+      >
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-5">
+          <div className="space-y-4 md:col-span-3">
+            <Field label="Campaign title" htmlFor="sms-title">
+              <input id="sms-title" type="text" value={campaignTitle} onChange={(e) => setCampaignTitle(e.target.value)} className="ui-input" />
+            </Field>
+            <Field
+              label="Message"
+              htmlFor="sms-text"
+              hint={
+                <span className="flex flex-wrap justify-between gap-2">
+                  <span>
+                    Use <code className="ui-code">{'{name}'}</code> to insert the customer's name.
+                  </span>
+                  <span className="tabular-nums">
+                    {smsText.length} chars · {smsSegments} SMS
+                  </span>
+                </span>
+              }
+            >
+              <textarea id="sms-text" rows={6} lang="bn" value={smsText} onChange={(e) => setSmsText(e.target.value)} className="ui-input font-bangla" />
+            </Field>
+          </div>
+          <div className="md:col-span-2">
+            <p className="ui-label">Preview</p>
+            <div className="rounded-2xl bg-surface-container-low p-4">
+              <div className="mb-2 flex items-center gap-2 text-xs text-on-surface-variant">
+                <Icon name="sms" size={14} />
+                To {targetList[0]?.name || 'Customer'}
               </div>
-              <div>
-                <label className="block text-xs text-on-surface-variant mb-1">Campaign Title</label>
-                <input
-                  type="text"
-                  value={campaignTitle}
-                  onChange={(e) => setCampaignTitle(e.target.value)}
-                  className="w-full bg-surface border border-outline-variant rounded-lg px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-on-surface-variant mb-1">
-                  Message Template (Use <code className="text-primary">{'{name}'}</code> for customer name)
-                </label>
-                <textarea
-                  rows={4}
-                  value={smsText}
-                  onChange={(e) => setSmsText(e.target.value)}
-                  className="w-full bg-surface border border-outline-variant rounded-lg p-3 text-sm"
-                />
-                <p className="text-xs text-on-surface-variant mt-1">
-                  Characters: <span className="font-data-mono font-bold">{smsText.length}</span>
-                </p>
-              </div>
-              <div className="bg-surface-container-low border border-outline-variant rounded-lg p-sm text-xs">
-                <p className="font-bold mb-1">Preview ({targetList[0]?.name || 'Customer'}):</p>
-                <p className="text-on-surface-variant">{smsText.replace('{name}', targetList[0]?.name || 'Customer')}</p>
-              </div>
-            </div>
-            <div className="p-md bg-surface-container-low border-t border-outline-variant flex justify-end gap-sm">
-              <Button variant="secondary" size="sm" onClick={() => setShowSmsModal(false)}>Cancel</Button>
-              <Button variant="primary" size="sm" iconLeft="send" isLoading={sendingCampaign} loadingText="Saving..." onClick={handleCreateCampaign}>
-                Save / Send Campaign ({targetList.length})
-              </Button>
+              <p lang="bn" className="font-bangla rounded-2xl rounded-tl-md bg-surface px-3.5 py-2.5 text-[13.5px] text-on-surface shadow-xs ring-1 ring-outline-variant">
+                {smsText.replace('{name}', targetList[0]?.name || 'Customer')}
+              </p>
             </div>
           </div>
         </div>
-      )}
-
-      {toast && (
-        <div className="fixed bottom-6 right-6 z-50 bg-surface border border-primary/40 text-on-surface px-md py-sm rounded-xl shadow-xl text-sm max-w-md">
-          {toast}
-        </div>
-      )}
+      </Modal>
     </div>
   );
 }

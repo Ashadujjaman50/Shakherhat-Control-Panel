@@ -1,5 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import Button from '../components/ui/Button.js';
+import {
+  Avatar, Badge, Card, CardHeader, EmptyState, Field, InlineAlert, PageHeader, SearchInput, cx,
+} from '../components/ui/primitives.js';
+import { useFeedback } from '../components/ui/feedback.js';
+import { MoneyField, QtyStepper } from '../components/ui/inputs.js';
 import { formatBDT } from '../utils/orderHelpers.js';
 
 interface CustomerRecord {
@@ -54,12 +59,8 @@ export default function POS() {
   const [courierChoice, setCourierChoice] = useState<'none' | 'pathao' | 'steadfast'>('none');
   const [orderNote, setOrderNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
-
-  const showToast = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), 4500);
-  };
+  const { toast } = useFeedback();
+  const showToast = (msg: string) => toast(msg);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -176,286 +177,310 @@ export default function POS() {
 
       setCart([]);
       setOrderNote('');
-      showToast(`Order #${data.order.code} created in MySQL${courierMsg}!`);
+      showToast(`Order #${data.order.code} created${courierMsg}.`);
     } catch (err: any) {
       showToast(`Error: ${err.message}`);
     } finally {
       setSubmitting(false);
     }
   };
+  const itemCount = cart.reduce((s, i) => s + i.quantity, 0);
 
   return (
-    <div className="p-4 md:p-5 lg:p-6">
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-lg">
-        {/* Left Side: Customer Search + Product Catalog */}
-        <div className="xl:col-span-7 space-y-lg">
-          <section className="bg-surface-container-lowest border border-outline-variant rounded-xl p-lg shadow-sm space-y-md">
-            <div className="flex flex-wrap items-center justify-between gap-sm">
-              <div>
-                <h3 className="font-headline-md font-bold text-on-surface flex items-center gap-2">
-                  <span className="material-symbols-outlined text-primary">person_search</span>
-                  Customer Lookup (Mobile / Name)
-                </h3>
-                <p className="text-xs text-on-surface-variant">
-                  Live search across MySQL <code className="text-primary">users</code> & past <code className="text-primary">orders</code>
-                </p>
-              </div>
-              <Button
-                variant="outline"
-                size="xs"
-                iconLeft={showNewCustomerForm ? 'close' : 'person_add'}
-                onClick={() => setShowNewCustomerForm(!showNewCustomerForm)}
-              >
-                {showNewCustomerForm ? 'Cancel' : 'New Customer'}
-              </Button>
-            </div>
+    <div className="space-y-6">
+      <PageHeader
+        title="POS & quick order"
+        description="Find a customer by mobile number or name, build the cart and create the order — optionally booking a courier."
+      />
 
-            {showNewCustomerForm ? (
-              <form onSubmit={handleSaveQuickCustomer} className="grid grid-cols-1 sm:grid-cols-2 gap-sm bg-surface-container-low p-md rounded-xl border border-outline-variant">
-                <input type="text" required placeholder="Customer Name *" value={newCustName} onChange={(e) => setNewCustName(e.target.value)} className="bg-surface border border-outline-variant rounded-lg px-3 py-2 text-sm" />
-                <input type="text" required placeholder="Mobile Number (01XXXXXXXXX) *" value={newCustPhone} onChange={(e) => setNewCustPhone(e.target.value)} className="bg-surface border border-outline-variant rounded-lg px-3 py-2 text-sm font-data-mono" />
-                <input type="text" placeholder="Full Address" value={newCustAddress} onChange={(e) => setNewCustAddress(e.target.value)} className="bg-surface border border-outline-variant rounded-lg px-3 py-2 text-sm" />
-                <div className="flex gap-2">
-                  <input type="text" placeholder="City" value={newCustCity} onChange={(e) => setNewCustCity(e.target.value)} className="flex-1 bg-surface border border-outline-variant rounded-lg px-3 py-2 text-sm" />
-                  <Button type="submit" variant="primary" size="sm">Attach</Button>
-                </div>
-              </form>
-            ) : (
-              <>
-                <div className="relative">
-                  <span className="material-symbols-outlined absolute left-3 top-2.5 text-on-surface-variant text-[20px]">search</span>
-                  <input
-                    type="text"
-                    value={customerQuery}
-                    onChange={(e) => setCustomerQuery(e.target.value)}
-                    placeholder="Type mobile number (e.g. 017...) or customer name..."
-                    className="w-full bg-surface border border-outline-variant rounded-lg pl-10 pr-4 py-2 text-sm focus:ring-2 focus:ring-primary"
-                  />
-                </div>
-
-                {selectedCustomer && (
-                  <div className="flex items-center justify-between bg-primary/10 border border-primary/30 rounded-xl p-md">
-                    <div>
-                      <p className="font-bold text-on-surface flex items-center gap-2">
-                        {selectedCustomer.name}
-                        <span className="text-xs font-data-mono bg-primary/20 text-primary px-2 py-0.5 rounded-full">
-                          {selectedCustomer.phone}
-                        </span>
-                      </p>
-                      <p className="text-xs text-on-surface-variant mt-0.5">
-                        {selectedCustomer.address} • Previous Orders: <strong>{selectedCustomer.orderCount}</strong>
-                      </p>
-                    </div>
-                    <Button variant="ghost" size="xs" iconLeft="close" onClick={() => setSelectedCustomer(null)}>
-                      Clear
+      <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-12">
+        {/* ---------------- Left: customer + catalog ---------------- */}
+        <div className="space-y-6 xl:col-span-7">
+          <Card>
+            <CardHeader
+              icon="person_search"
+              title="Customer"
+              description="Search registered customers and past order contacts"
+              actions={
+                <Button
+                  variant={showNewCustomerForm ? 'ghost' : 'outline'}
+                  size="sm"
+                  iconLeft={showNewCustomerForm ? 'close' : 'person_add'}
+                  onClick={() => setShowNewCustomerForm(!showNewCustomerForm)}
+                >
+                  {showNewCustomerForm ? 'Cancel' : 'New customer'}
+                </Button>
+              }
+            />
+            <div className="space-y-4 p-5">
+              {showNewCustomerForm ? (
+                <form onSubmit={handleSaveQuickCustomer} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Field label="Customer name" htmlFor="nc-name" required>
+                    <input id="nc-name" type="text" required value={newCustName} onChange={(e) => setNewCustName(e.target.value)} className="ui-input" placeholder="Full name" />
+                  </Field>
+                  <Field label="Mobile number" htmlFor="nc-phone" required>
+                    <input id="nc-phone" type="tel" inputMode="tel" required value={newCustPhone} onChange={(e) => setNewCustPhone(e.target.value)} className="ui-input tabular-nums" placeholder="01XXXXXXXXX" />
+                  </Field>
+                  <Field label="Address" htmlFor="nc-addr">
+                    <input id="nc-addr" type="text" value={newCustAddress} onChange={(e) => setNewCustAddress(e.target.value)} className="ui-input" placeholder="House, road, area" />
+                  </Field>
+                  <Field label="City" htmlFor="nc-city">
+                    <input id="nc-city" type="text" value={newCustCity} onChange={(e) => setNewCustCity(e.target.value)} className="ui-input" />
+                  </Field>
+                  <div className="flex justify-end sm:col-span-2">
+                    <Button type="submit" variant="primary" iconLeft="check">
+                      Attach to order
                     </Button>
                   </div>
-                )}
+                </form>
+              ) : (
+                <>
+                  <SearchInput
+                    value={customerQuery}
+                    onChange={setCustomerQuery}
+                    placeholder="Mobile number (e.g. 017…) or customer name"
+                    ariaLabel="Search customers"
+                  />
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-xs max-h-48 overflow-y-auto custom-scrollbar">
-                  {customers.slice(0, 12).map((c) => (
-                    <button
-                      key={c.key}
-                      type="button"
-                      onClick={() => setSelectedCustomer(c)}
-                      className={`text-left p-sm rounded-lg border transition-colors ${
-                        selectedCustomer?.key === c.key
-                          ? 'border-primary bg-primary/10'
-                          : 'border-outline-variant/60 bg-surface hover:bg-surface-container-high'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-sm truncate">{c.name}</span>
-                        <span className="text-[11px] font-data-mono text-primary font-bold">{c.orderCount} orders</span>
+                  {selectedCustomer && (
+                    <div className="flex items-start justify-between gap-3 rounded-xl border border-primary/30 bg-primary-soft/60 p-4">
+                      <div className="flex min-w-0 items-start gap-3">
+                        <Avatar name={selectedCustomer.name} size={36} />
+                        <div className="min-w-0">
+                          <p className="flex flex-wrap items-center gap-2 font-semibold text-on-surface">
+                            {selectedCustomer.name}
+                            <Badge tone="primary">{selectedCustomer.phone}</Badge>
+                          </p>
+                          <p className="mt-0.5 text-[13px] text-on-surface-variant">
+                            {selectedCustomer.address} · {selectedCustomer.orderCount} previous orders
+                          </p>
+                        </div>
                       </div>
-                      <p className="text-xs font-data-mono text-on-surface-variant">{c.phone}</p>
-                    </button>
-                  ))}
-                  {customers.length === 0 && (
-                    <p className="text-xs text-on-surface-variant col-span-2 py-2">
-                      No matching customer found. Click "New Customer" to add walk-in buyer.
-                    </p>
+                      <Button variant="ghost" size="sm" iconLeft="close" onClick={() => setSelectedCustomer(null)}>
+                        Clear
+                      </Button>
+                    </div>
                   )}
-                </div>
-              </>
-            )}
-          </section>
 
-          <section className="bg-surface-container-lowest border border-outline-variant rounded-xl p-lg shadow-sm space-y-md">
-            <div className="flex flex-wrap items-center justify-between gap-sm">
-              <h3 className="font-headline-md font-bold text-on-surface flex items-center gap-2">
-                <span className="material-symbols-outlined text-primary">inventory</span>
-                Product Catalog ({products.length})
-              </h3>
-            </div>
-
-            <input
-              type="text"
-              value={productQuery}
-              onChange={(e) => setProductQuery(e.target.value)}
-              placeholder="Scan barcode or search product name / SKU..."
-              className="w-full bg-surface border border-outline-variant rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-primary"
-            />
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-md max-h-[460px] overflow-y-auto custom-scrollbar pr-1">
-              {products.map((product) => {
-                const chosenVar = selectedVariations[product.id] || product.variations[0]?.variant || 'Standard';
-                const activeVarObj = product.variations.find((v) => v.variant === chosenVar);
-                const displayPrice = activeVarObj && activeVarObj.price > 0 ? activeVarObj.price : product.unit_price;
-                return (
-                  <div
-                    key={product.id}
-                    className="bg-surface border border-outline-variant rounded-xl p-md flex flex-col justify-between gap-sm hover:border-primary/60 transition-colors"
-                  >
-                    <div>
-                      <div className="flex items-start justify-between gap-2">
-                        <h4 className="font-bold text-sm text-on-surface line-clamp-2">{product.name}</h4>
-                        <span className={`px-2 py-0.5 rounded text-[11px] font-data-mono font-bold shrink-0 ${
-                          product.current_stock > 0 ? 'bg-success/15 text-success' : 'bg-error/15 text-error'
-                        }`}>
-                          Stock: {product.current_stock}
-                        </span>
-                      </div>
-                      <p className="text-xs text-on-surface-variant font-data-mono mt-0.5">
-                        {activeVarObj?.sku || product.sku} • {product.category}
-                      </p>
-                    </div>
-
-                    <div className="space-y-sm pt-xs">
-                      <select
-                        value={chosenVar}
-                        onChange={(e) => setSelectedVariations((prev) => ({ ...prev, [product.id]: e.target.value }))}
-                        className="w-full bg-surface-container-low border border-outline-variant rounded-lg px-2.5 py-1.5 text-xs"
-                      >
-                        {product.variations.map((v, idx) => (
-                          <option key={`${v.variant}-${idx}`} value={v.variant}>
-                            {v.variant} ({formatBDT(v.price || product.unit_price)})
-                          </option>
-                        ))}
-                      </select>
-
-                      <div className="flex items-center justify-between">
-                        <span className="font-data-mono font-bold text-primary text-base">
-                          {formatBDT(displayPrice)}
-                        </span>
-                        <Button variant="primary" size="xs" iconLeft="add_shopping_cart" onClick={() => addToCart(product)}>
-                          Add
+                  {customers.length === 0 ? (
+                    <EmptyState
+                      compact
+                      icon="person_search"
+                      title="No matching customer"
+                      description="Check the number, or add them as a new customer."
+                      action={
+                        <Button variant="outline" size="sm" iconLeft="person_add" onClick={() => setShowNewCustomerForm(true)}>
+                          New customer
                         </Button>
-                      </div>
+                      }
+                    />
+                  ) : (
+                    <div className="custom-scrollbar -mx-1 grid max-h-56 grid-cols-1 gap-2 overflow-y-auto px-1 sm:grid-cols-2">
+                      {customers.slice(0, 12).map((c) => {
+                        const active = selectedCustomer?.key === c.key;
+                        return (
+                          <button
+                            key={c.key}
+                            type="button"
+                            onClick={() => setSelectedCustomer(c)}
+                            aria-pressed={active}
+                            className={cx(
+                              'rounded-lg border px-3 py-2.5 text-left transition-colors',
+                              active ? 'border-primary/50 bg-primary-soft/60' : 'border-outline-variant bg-surface hover:border-primary/30 hover:bg-surface-hover'
+                            )}
+                          >
+                            <span className="flex items-center justify-between gap-2">
+                              <span className="truncate text-sm font-medium text-on-surface">{c.name}</span>
+                              <span className="shrink-0 text-xs tabular-nums text-on-surface-variant">{c.orderCount} orders</span>
+                            </span>
+                            <span className="mt-0.5 block text-xs tabular-nums text-on-surface-variant">{c.phone}</span>
+                          </button>
+                        );
+                      })}
                     </div>
-                  </div>
-                );
-              })}
+                  )}
+                </>
+              )}
             </div>
-          </section>
+          </Card>
+
+          <Card>
+            <CardHeader
+              icon="inventory"
+              title="Product catalog"
+              description={`${products.length} products`}
+            />
+            <div className="space-y-4 p-5">
+              <SearchInput value={productQuery} onChange={setProductQuery} placeholder="Scan barcode or search product name / SKU" ariaLabel="Search products" />
+
+              {products.length === 0 ? (
+                <EmptyState compact icon="inventory" title="No products found" description="Try another name, SKU or barcode." />
+              ) : (
+                <div className="custom-scrollbar -mx-1 grid max-h-[520px] grid-cols-1 gap-3 overflow-y-auto px-1 pb-1 sm:grid-cols-2">
+                  {products.map((product) => {
+                    const chosenVar = selectedVariations[product.id] || product.variations[0]?.variant || 'Standard';
+                    const activeVarObj = product.variations.find((v) => v.variant === chosenVar);
+                    const displayPrice = activeVarObj && activeVarObj.price > 0 ? activeVarObj.price : product.unit_price;
+                    const stock = product.current_stock;
+                    return (
+                      <div
+                        key={product.id}
+                        className="flex flex-col justify-between gap-3 rounded-xl border border-outline-variant bg-surface p-4 transition-[border-color,box-shadow] duration-150 hover:border-primary/35 hover:shadow-sm"
+                      >
+                        <div>
+                          <div className="flex items-start justify-between gap-2">
+                            <h3 className="line-clamp-2 text-sm font-semibold leading-snug text-on-surface">{product.name}</h3>
+                            {/* Color only when stock needs attention; healthy stock stays neutral. */}
+                            <Badge tone={stock <= 0 ? 'error' : stock <= 5 ? 'warning' : 'neutral'} className="shrink-0">
+                              {stock <= 0 ? 'Out of stock' : `${stock} in stock`}
+                            </Badge>
+                          </div>
+                          <p className="mt-1 truncate text-xs text-on-surface-variant">
+                            <span className="ui-kbd-id">{activeVarObj?.sku || product.sku}</span> · {product.category}
+                          </p>
+                        </div>
+
+                        <div className="space-y-3">
+                          {product.variations.length > 0 && (
+                            <select
+                              aria-label={`Variation for ${product.name}`}
+                              value={chosenVar}
+                              onChange={(e) => setSelectedVariations((prev) => ({ ...prev, [product.id]: e.target.value }))}
+                              className="ui-input ui-input-sm"
+                            >
+                              {product.variations.map((v, idx) => (
+                                <option key={`${v.variant}-${idx}`} value={v.variant}>
+                                  {v.variant} ({formatBDT(v.price || product.unit_price)})
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-base font-bold tabular-nums text-on-surface">{formatBDT(displayPrice)}</span>
+                            <Button variant="outline" size="sm" iconLeft="add" onClick={() => addToCart(product)} aria-label={`Add ${product.name} to cart`}>
+                              Add
+                            </Button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </Card>
         </div>
 
-        {/* Right Side: POS Cart & Checkout */}
-        <div className="xl:col-span-5">
-          <section className="bg-surface-container-lowest border border-outline-variant rounded-xl p-lg shadow-sm space-y-md sticky top-20">
-            <div className="flex items-center justify-between border-b border-outline-variant pb-md">
-              <h3 className="font-headline-md font-bold text-on-surface flex items-center gap-2">
-                <span className="material-symbols-outlined text-primary">shopping_bag</span>
-                POS Order Cart
-              </h3>
-              <span className="text-xs font-data-mono font-bold bg-primary/10 text-primary px-2.5 py-1 rounded-full">
-                {cart.reduce((s, i) => s + i.quantity, 0)} Items
-              </span>
-            </div>
+        {/* ---------------- Right: cart & checkout ---------------- */}
+        <div id="pos-cart" className="scroll-mt-20 xl:sticky xl:top-[88px] xl:col-span-5">
+          <Card>
+            <CardHeader
+              icon="shopping_bag"
+              title="Order cart"
+              actions={<Badge tone={itemCount > 0 ? 'primary' : 'neutral'}>{itemCount} {itemCount === 1 ? 'item' : 'items'}</Badge>}
+            />
+            <div className="space-y-5 p-5">
+              {!selectedCustomer && (
+                <InlineAlert tone="warning">Select or add a customer before creating the order.</InlineAlert>
+              )}
 
-            {cart.length === 0 ? (
-              <div className="py-xl text-center text-on-surface-variant text-sm border border-dashed border-outline-variant rounded-xl">
-                No items in cart yet. Click "Add" on a product to build an order.
-              </div>
-            ) : (
-              <div className="space-y-sm max-h-64 overflow-y-auto custom-scrollbar pr-1">
-                {cart.map((item) => (
-                  <div key={item.key} className="flex items-center justify-between gap-sm p-sm bg-surface rounded-lg border border-outline-variant/60">
-                    <div className="min-w-0 flex-1">
-                      <p className="font-semibold text-sm truncate">{item.name}</p>
-                      <p className="text-xs text-on-surface-variant">
-                        {item.variation} • {formatBDT(item.price)}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <div className="inline-flex items-center border border-outline-variant rounded-md text-xs">
-                        <button type="button" onClick={() => updateCartQty(item.key, -1)} className="px-2 py-1 hover:bg-surface-container-high">-</button>
-                        <span className="px-2 font-data-mono font-bold">{item.quantity}</span>
-                        <button type="button" onClick={() => updateCartQty(item.key, 1)} className="px-2 py-1 hover:bg-surface-container-high">+</button>
+              {cart.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-outline">
+                  <EmptyState compact icon="shopping_bag" title="Cart is empty" description="Use “Add” on a product to start building the order." />
+                </div>
+              ) : (
+                <ul className="custom-scrollbar -mx-1 max-h-72 space-y-2 overflow-y-auto px-1">
+                  {cart.map((item) => (
+                    <li key={item.key} className="flex items-center gap-3 rounded-lg border border-outline-variant p-3">
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-medium text-on-surface">{item.name}</p>
+                        <p className="text-xs text-on-surface-variant">
+                          {item.variation} · <span className="tabular-nums">{formatBDT(item.price)}</span>
+                        </p>
                       </div>
-                      <span className="font-data-mono font-bold text-sm w-16 text-right">
-                        {formatBDT(item.price * item.quantity)}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+                      <QtyStepper value={item.quantity} onDec={() => updateCartQty(item.key, -1)} onInc={() => updateCartQty(item.key, 1)} label={item.name} />
+                      <span className="w-20 text-right text-sm font-semibold tabular-nums text-on-surface">{formatBDT(item.price * item.quantity)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
 
-            <div className="space-y-sm pt-sm border-t border-outline-variant text-sm">
-              <div className="grid grid-cols-2 gap-sm">
-                <div>
-                  <label className="block text-xs text-on-surface-variant mb-1">Discount (৳)</label>
-                  <input type="number" value={discount} onChange={(e) => setDiscount(e.target.value)} className="w-full bg-surface border border-outline-variant rounded-lg px-3 py-1.5 font-data-mono" />
-                </div>
-                <div>
-                  <label className="block text-xs text-on-surface-variant mb-1">Delivery Charge (৳)</label>
-                  <input type="number" value={shippingCost} onChange={(e) => setShippingCost(e.target.value)} className="w-full bg-surface border border-outline-variant rounded-lg px-3 py-1.5 font-data-mono" />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-sm">
-                <div>
-                  <label className="block text-xs text-on-surface-variant mb-1">Payment Method</label>
-                  <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value as any)} className="w-full bg-surface border border-outline-variant rounded-lg px-3 py-1.5 text-sm">
-                    <option value="cod">Cash on Delivery (COD)</option>
-                    <option value="cash">Walk-in Cash (Paid)</option>
+              <div className="grid grid-cols-2 gap-3 border-t border-outline-variant pt-5">
+                <MoneyField id="pos-discount" label="Discount" value={discount} onChange={setDiscount} />
+                <MoneyField id="pos-shipping" label="Delivery charge" value={shippingCost} onChange={setShippingCost} />
+                <Field label="Payment method" htmlFor="pos-pay">
+                  <select id="pos-pay" value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value as any)} className="ui-input">
+                    <option value="cod">Cash on delivery</option>
+                    <option value="cash">Walk-in cash (paid)</option>
                     <option value="bkash">bKash</option>
                     <option value="nagad">Nagad</option>
                   </select>
-                </div>
-                <div>
-                  <label className="block text-xs text-on-surface-variant mb-1">Auto-Book Courier</label>
-                  <select value={courierChoice} onChange={(e) => setCourierChoice(e.target.value as any)} className="w-full bg-surface border border-outline-variant rounded-lg px-3 py-1.5 text-sm">
-                    <option value="none">Manual / No Courier</option>
+                </Field>
+                <Field label="Book courier" htmlFor="pos-courier">
+                  <select id="pos-courier" value={courierChoice} onChange={(e) => setCourierChoice(e.target.value as any)} className="ui-input">
+                    <option value="none">No courier (manual)</option>
                     <option value="pathao">Send to Pathao</option>
                     <option value="steadfast">Send to Steadfast</option>
                   </select>
+                </Field>
+                <Field label="Order note" htmlFor="pos-note" className="col-span-2">
+                  <input id="pos-note" type="text" value={orderNote} onChange={(e) => setOrderNote(e.target.value)} placeholder="Delivery instruction or note (optional)" className="ui-input" />
+                </Field>
+              </div>
+
+              <div className="space-y-2 rounded-xl bg-surface-container-low p-4 text-[13px]">
+                <div className="flex justify-between">
+                  <span className="text-on-surface-variant">Subtotal</span>
+                  <span className="tabular-nums text-on-surface">{formatBDT(subtotal)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-on-surface-variant">Delivery</span>
+                  <span className="tabular-nums text-on-surface">+ {formatBDT(shippingCost)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-on-surface-variant">Discount</span>
+                  <span className={cx('tabular-nums', Number(discount) > 0 ? 'text-error' : 'text-on-surface')}>− {formatBDT(discount)}</span>
+                </div>
+                <div className="flex items-baseline justify-between border-t border-outline-variant pt-3">
+                  <span className="text-sm font-semibold text-on-surface">Grand total</span>
+                  <span className="text-xl font-bold tabular-nums tracking-[-0.01em] text-on-surface">{formatBDT(grandTotal)}</span>
                 </div>
               </div>
 
-              <input type="text" value={orderNote} onChange={(e) => setOrderNote(e.target.value)} placeholder="Order note / delivery instruction..." className="w-full bg-surface border border-outline-variant rounded-lg px-3 py-1.5 text-sm" />
+              <Button
+                variant="accent"
+                size="lg"
+                fullWidth
+                iconLeft="check_circle"
+                isLoading={submitting}
+                loadingText="Creating order…"
+                onClick={handleCompletePosOrder}
+                disabled={cart.length === 0 || !selectedCustomer}
+              >
+                Create order · {formatBDT(grandTotal)}
+              </Button>
+              {cart.length === 0 && (
+                <p className="-mt-2 text-center text-xs text-on-surface-variant">Add at least one product to create the order.</p>
+              )}
             </div>
-
-            <div className="bg-surface-container-low rounded-xl p-md border border-outline-variant space-y-xs text-sm">
-              <div className="flex justify-between">
-                <span className="text-on-surface-variant">Subtotal</span>
-                <span className="font-data-mono">{formatBDT(subtotal)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-on-surface-variant">Shipping (+)</span>
-                <span className="font-data-mono">{formatBDT(shippingCost)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-on-surface-variant">Discount (-)</span>
-                <span className="font-data-mono text-error">{formatBDT(discount)}</span>
-              </div>
-              <div className="flex justify-between pt-xs border-t border-outline-variant text-base font-bold">
-                <span>Grand Total</span>
-                <span className="font-data-mono text-primary">{formatBDT(grandTotal)}</span>
-              </div>
-            </div>
-
-            <Button variant="primary" size="lg" fullWidth iconLeft="check_circle" isLoading={submitting} loadingText="Creating Order..." onClick={handleCompletePosOrder}>
-              Create POS Order ({formatBDT(grandTotal)})
-            </Button>
-          </section>
+          </Card>
         </div>
       </div>
 
-      {toast && (
-        <div className="fixed bottom-6 right-6 z-50 bg-surface border border-primary/40 text-on-surface px-md py-sm rounded-xl shadow-xl text-sm font-medium max-w-md">
-          {toast}
+      {/* Below xl the cart sits under a long catalog — keep the total and a shortcut to it in reach. */}
+      {cart.length > 0 && (
+        <div className="fixed inset-x-3 bottom-20 z-30 sm:inset-x-auto sm:right-6 lg:bottom-6 xl:hidden">
+          <button
+            type="button"
+            onClick={() => document.getElementById('pos-cart')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+            className="flex w-full animate-toast-in items-center justify-between gap-4 rounded-xl border border-outline-variant bg-surface-raised px-4 py-3 text-left shadow-lg sm:w-auto"
+          >
+            <span className="flex items-center gap-2.5 text-sm font-semibold text-on-surface">
+              <span className="flex h-7 min-w-7 items-center justify-center rounded-full bg-brand px-1.5 text-xs tabular-nums text-on-brand">{itemCount}</span>
+              View cart
+            </span>
+            <span className="text-sm font-bold tabular-nums text-on-surface">{formatBDT(grandTotal)}</span>
+          </button>
         </div>
       )}
     </div>
