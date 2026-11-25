@@ -1,14 +1,17 @@
 import React from 'react';
+import Icon from './Icon.js';
 
 export type ButtonVariant =
-  | 'primary'
-  | 'secondary'
-  | 'success'
+  | 'primary'      // Shakherhat purple — main action
+  | 'accent'       // Shakherhat orange — special CTA / promotion
+  | 'secondary'    // neutral filled
+  | 'outline'
+  | 'ghost'
   | 'danger'
+  | 'destructive'  // alias of danger
+  | 'success'
   | 'warning'
   | 'info'
-  | 'ghost'
-  | 'outline'
   | 'link';
 
 export type ButtonSize = 'xs' | 'sm' | 'md' | 'lg';
@@ -25,6 +28,38 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
   children?: React.ReactNode;
 }
 
+const VARIANTS: Record<ButtonVariant, string> = {
+  primary:
+    'bg-brand text-on-brand border-transparent shadow-xs hover:bg-brand-hover',
+  accent:
+    'bg-accent text-on-accent border-transparent shadow-xs hover:bg-accent-hover',
+  secondary:
+    'bg-surface-container text-on-surface border-transparent hover:bg-surface-container-highest',
+  outline:
+    'bg-surface text-on-surface border-outline shadow-xs hover:bg-surface-hover hover:border-on-surface-muted/50',
+  ghost:
+    'bg-transparent text-on-surface-variant border-transparent hover:bg-surface-container hover:text-on-surface',
+  danger:
+    'bg-error text-white border-transparent shadow-xs hover:brightness-95 dark:text-on-error',
+  destructive:
+    'bg-error text-white border-transparent shadow-xs hover:brightness-95 dark:text-on-error',
+  success:
+    'bg-success text-on-success border-transparent shadow-xs hover:brightness-95',
+  warning:
+    'bg-warning-dot text-[#211A27] border-transparent shadow-xs hover:brightness-95',
+  info:
+    'bg-info text-white border-transparent shadow-xs hover:brightness-95 dark:text-[#0B1A33]',
+  link:
+    'bg-transparent text-primary border-transparent hover:underline underline-offset-4 !h-auto !px-0',
+};
+
+const SIZES: Record<ButtonSize, { base: string; icon: string; iconPx: number }> = {
+  xs: { base: 'h-7 px-2.5 text-xs gap-1.5 rounded-md', icon: 'h-7 w-7 rounded-md', iconPx: 14 },
+  sm: { base: 'h-8 px-3 text-[13px] gap-1.5 rounded-md', icon: 'h-8 w-8 rounded-md', iconPx: 16 },
+  md: { base: 'h-10 px-4 text-sm gap-2 rounded-lg', icon: 'h-10 w-10 rounded-lg', iconPx: 18 },
+  lg: { base: 'h-12 px-5 text-[15px] gap-2 rounded-lg', icon: 'h-12 w-12 rounded-lg', iconPx: 20 },
+};
+
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   (
     {
@@ -40,79 +75,63 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       className = '',
       children,
       onClick,
+      type = 'button',
       ...props
     },
     ref
   ) => {
     const isDisabled = disabled || isLoading;
+    const s = SIZES[size];
 
-    const baseStyles =
-      'inline-flex items-center justify-center font-semibold border transition-all duration-150 ease-in-out cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none disabled:active:scale-100';
+    const classes = [
+      'inline-flex items-center justify-center font-semibold border whitespace-nowrap select-none',
+      'transition-[background-color,border-color,color,box-shadow,transform,filter] duration-150 ease-out',
+      'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',
+      'active:translate-y-px disabled:opacity-50 disabled:pointer-events-none',
+      VARIANTS[variant],
+      iconOnly ? s.icon : s.base,
+      fullWidth ? 'w-full' : '',
+      className,
+    ].join(' ');
 
-    const roundedStyles = iconOnly ? 'rounded-full' : 'rounded-lg';
-
-    const variantMap: Record<ButtonVariant, string> = {
-      primary: 'bg-success text-on-success border-transparent hover:bg-success/90 hover:shadow-md shadow-sm',
-      secondary: 'bg-surface-container-highest text-on-surface border-outline-variant hover:bg-surface-variant hover:border-outline shadow-sm',
-      success: 'bg-success text-on-success border-transparent hover:bg-success/90 hover:shadow-md shadow-sm',
-      danger: 'bg-error text-white border-transparent hover:bg-error/90 hover:shadow-md shadow-sm',
-      warning: 'bg-amber-600 text-white border-transparent hover:bg-amber-700 hover:shadow-md shadow-sm',
-      info: 'bg-blue-600 text-white border-transparent hover:bg-blue-700 hover:shadow-md shadow-sm',
-      outline: 'bg-transparent border-outline-variant text-on-surface hover:bg-surface-container-high hover:border-outline',
-      ghost: 'bg-transparent border-transparent text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface',
-      link: 'bg-transparent border-transparent text-primary hover:underline p-0 h-auto font-normal shadow-none border-none active:scale-100',
+    const renderIcon = (icon: string | React.ReactNode) => {
+      if (!icon) return null;
+      if (typeof icon === 'string') return <Icon name={icon} size={s.iconPx} />;
+      return icon;
     };
-
-    const sizeMap: Record<ButtonSize, string> = {
-      xs: iconOnly ? 'w-7 h-7 p-0 text-xs' : 'px-2 py-1 text-xs h-7 gap-1',
-      sm: iconOnly ? 'w-8 h-8 p-0 text-xs' : 'px-3 py-1.5 text-xs font-medium h-8 gap-1.5',
-      md: iconOnly ? 'w-10 h-10 p-0 text-sm' : 'px-4 py-2 text-sm font-semibold h-10 gap-2',
-      lg: iconOnly ? 'w-12 h-12 p-0 text-base' : 'px-6 py-2.5 text-base font-semibold h-12 gap-2.5',
-    };
-
-    const widthStyle = fullWidth ? 'w-full' : '';
-    const combinedClasses = `${baseStyles} ${roundedStyles} ${variantMap[variant]} ${sizeMap[size]} ${widthStyle} ${className}`.trim();
 
     const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
       if (isDisabled) {
         e.preventDefault();
         return;
       }
-      if (onClick) {
-        onClick(e);
-      }
+      onClick?.(e);
     };
 
-    const renderIcon = (icon: string | React.ReactNode) => {
-      if (!icon) return null;
-      if (typeof icon === 'string') {
-        return <span className="material-symbols-outlined shrink-0 text-[18px]">{icon}</span>;
-      }
-      return icon;
-    };
+    // Icon-only buttons need an accessible name: fall back to the title attribute.
+    const ariaLabel = props['aria-label'] ?? (iconOnly && typeof props.title === 'string' ? props.title : undefined);
 
     return (
       <button
         ref={ref}
+        type={type}
         disabled={isDisabled}
-        aria-busy={isLoading}
-        aria-disabled={isDisabled}
-        className={combinedClasses}
+        aria-busy={isLoading || undefined}
+        aria-label={ariaLabel}
+        className={classes}
         onClick={handleClick}
         {...props}
       >
         {isLoading ? (
           <>
-            <span className="material-symbols-outlined animate-spin shrink-0 text-[18px]">
-              progress_activity
-            </span>
+            <Icon name="progress_activity" size={s.iconPx} className="animate-spin" />
             {!iconOnly && (loadingText || children)}
           </>
         ) : (
           <>
-            {iconLeft && renderIcon(iconLeft)}
+            {renderIcon(iconLeft)}
             {children}
-            {iconRight && renderIcon(iconRight)}
+            {renderIcon(iconRight)}
           </>
         )}
       </button>

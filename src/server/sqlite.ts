@@ -211,9 +211,9 @@ export function initSqliteDb() {
           background_color, surface_color, card_border_color, sidebar_border_color, header_border_color,
           text_color, success_color, warning_color, danger_color, info_color
         ) VALUES (
-          'light', '#15803c', '#475569', '#ffffff', '#ffffff',
-          '#f8fafc', '#ffffff', '#cbd5e1', '#cbd5e1', '#cbd5e1',
-          '#0f172a', '#15803c', '#d97706', '#dc2626', '#2563eb'
+          'light', '#6F3E9E', '#FF6B0B', '#FFFFFF', '#FFFFFF',
+          '#F7F5FA', '#FFFFFF', '#E8E2ED', '#E8E2ED', '#E8E2ED',
+          '#211A27', '#15803D', '#B45309', '#DC2626', '#2563EB'
         )
       `).run();
     }
@@ -226,9 +226,9 @@ export function initSqliteDb() {
           background_color, surface_color, card_border_color, sidebar_border_color, header_border_color,
           text_color, success_color, warning_color, danger_color, info_color
         ) VALUES (
-          'dark', '#79db8c', '#bec6e0', '#102034', '#102034',
-          '#031427', '#031427', '#3f4a3f', '#3f4a3f', '#3f4a3f',
-          '#d3e4fe', '#79db8c', '#d97706', '#ffb4ab', '#2563eb'
+          'dark', '#7C49AE', '#FF6B0B', '#1B1820', '#17141C',
+          '#17141C', '#211D27', '#39313F', '#39313F', '#39313F',
+          '#F7F4FA', '#4ADE80', '#FBBF24', '#F87171', '#60A5FA'
         )
       `).run();
     }

@@ -43,38 +43,39 @@ async function logPathaoAction(action: string, status: string, details: string =
   }
 }
 
+// Shakherhat brand defaults (kept in sync with src/context/ThemeContext.tsx)
 const DEFAULT_LIGHT_DEFAULTS = {
-  primary_color: '#15803c',
-  secondary_color: '#475569',
-  sidebar_color: '#ffffff',
-  header_color: '#ffffff',
-  background_color: '#f8fafc',
-  surface_color: '#ffffff',
-  card_border_color: '#cbd5e1',
-  sidebar_border_color: '#cbd5e1',
-  header_border_color: '#cbd5e1',
-  text_color: '#0f172a',
-  success_color: '#15803c',
-  warning_color: '#d97706',
-  danger_color: '#dc2626',
-  info_color: '#2563eb'
+  primary_color: '#6F3E9E',
+  secondary_color: '#FF6B0B',
+  sidebar_color: '#FFFFFF',
+  header_color: '#FFFFFF',
+  background_color: '#F7F5FA',
+  surface_color: '#FFFFFF',
+  card_border_color: '#E8E2ED',
+  sidebar_border_color: '#E8E2ED',
+  header_border_color: '#E8E2ED',
+  text_color: '#211A27',
+  success_color: '#15803D',
+  warning_color: '#B45309',
+  danger_color: '#DC2626',
+  info_color: '#2563EB'
 };
 
 const DEFAULT_DARK_DEFAULTS = {
-  primary_color: '#79db8c',
-  secondary_color: '#bec6e0',
-  sidebar_color: '#102034',
-  header_color: '#102034',
-  background_color: '#031427',
-  surface_color: '#031427',
-  card_border_color: '#3f4a3f',
-  sidebar_border_color: '#3f4a3f',
-  header_border_color: '#3f4a3f',
-  text_color: '#d3e4fe',
-  success_color: '#79db8c',
-  warning_color: '#d97706',
-  danger_color: '#ffb4ab',
-  info_color: '#2563eb'
+  primary_color: '#7C49AE',
+  secondary_color: '#FF6B0B',
+  sidebar_color: '#1B1820',
+  header_color: '#17141C',
+  background_color: '#17141C',
+  surface_color: '#211D27',
+  card_border_color: '#39313F',
+  sidebar_border_color: '#39313F',
+  header_border_color: '#39313F',
+  text_color: '#F7F4FA',
+  success_color: '#4ADE80',
+  warning_color: '#FBBF24',
+  danger_color: '#F87171',
+  info_color: '#60A5FA'
 };
 
 function formatThemeRow(row: any, defaults: typeof DEFAULT_LIGHT_DEFAULTS) {

@@ -1,0 +1,65 @@
+import React from 'react';
+import Icon from './Icon.js';
+
+/** Number input with a leading ৳ (BDT) symbol. */
+export function MoneyField({
+  id,
+  label,
+  value,
+  onChange,
+  required,
+  min,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  required?: boolean;
+  min?: string;
+}) {
+  return (
+    <div>
+      <label className="ui-label" htmlFor={id}>
+        {label}
+      </label>
+      <div className="relative">
+        <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-on-surface-muted">৳</span>
+        <input
+          id={id}
+          type="number"
+          inputMode="decimal"
+          required={required}
+          min={min}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          className="ui-input pl-7 tabular-nums"
+        />
+      </div>
+    </div>
+  );
+}
+
+/** Compact − qty + stepper. */
+export function QtyStepper({ value, onDec, onInc, label }: { value: number; onDec: () => void; onInc: () => void; label: string }) {
+  return (
+    <div className="inline-flex h-8 shrink-0 items-center overflow-hidden rounded-md border border-outline bg-surface">
+      <button
+        type="button"
+        onClick={onDec}
+        aria-label={`Decrease quantity of ${label}`}
+        className="flex h-full w-8 items-center justify-center text-on-surface-variant transition-colors hover:bg-surface-container hover:text-on-surface"
+      >
+        <Icon name="minus" size={14} />
+      </button>
+      <span className="min-w-8 px-1 text-center text-[13px] font-semibold tabular-nums text-on-surface">{value}</span>
+      <button
+        type="button"
+        onClick={onInc}
+        aria-label={`Increase quantity of ${label}`}
+        className="flex h-full w-8 items-center justify-center text-on-surface-variant transition-colors hover:bg-surface-container hover:text-on-surface"
+      >
+        <Icon name="add" size={14} />
+      </button>
+    </div>
+  );
+}

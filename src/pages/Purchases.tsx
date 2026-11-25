@@ -1,5 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import Button from '../components/ui/Button.js';
+import {
+  Card, EmptyState, Field, Modal, PageHeader, SearchInput, StatCard, TableSkeleton, Tabs,
+} from '../components/ui/primitives.js';
+import { useFeedback } from '../components/ui/feedback.js';
+import { MoneyField } from '../components/ui/inputs.js';
 import { formatBDT } from '../utils/orderHelpers.js';
 
 interface PurchaseEntry {
@@ -44,12 +49,8 @@ export default function Purchases() {
   const [syncMysqlStock, setSyncMysqlStock] = useState(true);
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
-
-  const showToast = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), 4000);
-  };
+  const { toast, confirm } = useFeedback();
+  const showToast = (msg: string) => toast(msg);
 
   const loadPurchases = () => {
     fetch('/api/purchases')
@@ -124,7 +125,7 @@ export default function Purchases() {
       setSupplier('');
       setNote('');
       loadPurchases();
-      showToast(`Purchase saved! ${syncMysqlStock ? 'MySQL product stock & purchase_price updated.' : ''}`);
+      showToast(`Purchase saved.${syncMysqlStock ? ' Product stock and purchase price updated.' : ''}`);
     } catch (err: any) {
       showToast(`Error: ${err.message}`);
     } finally {
@@ -136,224 +137,206 @@ export default function Purchases() {
     try {
       await fetch(`/api/purchases/${id}`, { method: 'DELETE' });
       loadPurchases();
-      showToast('Purchase record removed from SQLite.');
+      showToast('Purchase record deleted.');
     } catch {
       showToast('Failed to delete purchase.');
     }
   };
 
+  const confirmDeletePurchase = async (p: PurchaseEntry) => {
+    const ok = await confirm({
+      title: 'Delete this purchase record?',
+      description: `${p.product_name} · ${p.qty} pcs on ${p.purchase_date}. Only the log entry is removed — product stock is not changed.`,
+      confirmLabel: 'Delete record',
+      destructive: true,
+    });
+    if (ok) handleDeletePurchase(p.id);
+  };
+
+  const filteredSummary = summary.filter((s) => {
+    const q = search.trim().toLowerCase();
+    return !q || s.name.toLowerCase().includes(q);
+  });
+
   return (
-    <div className="p-4 md:p-5 lg:p-6 space-y-lg">
-      <div className="flex flex-wrap items-center justify-between gap-md">
-        <div>
-          <h2 className="font-headline-lg text-headline-md md:text-headline-lg text-on-surface">
-            Product Purchases & Restock History
-          </h2>
-          <p className="text-sm text-on-surface-variant">
-            Track when products were bought, purchase frequency, supplier cost (SQLite), and stock sync to MySQL <code className="text-primary">products</code>
-          </p>
-        </div>
-        <Button variant="primary" size="md" iconLeft="add_box" onClick={() => setShowModal(true)}>
-          Record Product Purchase
-        </Button>
+    <div className="space-y-6">
+      <PageHeader
+        title="Purchases & stock"
+        description={
+          <>
+            Log every restock batch with supplier and cost, and optionally add it to product stock.
+          </>
+        }
+        actions={
+          <Button variant="primary" size="sm" iconLeft="add_box" onClick={() => setShowModal(true)}>
+            Record purchase
+          </Button>
+        }
+      />
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard label="Total purchase spend" icon="payments" tone="primary" emphasis loading={loading} value={formatBDT(totalSpend)} />
+        <StatCard label="Units purchased" icon="inventory_2" tone="accent" loading={loading} value={`${totalUnitsBought.toLocaleString()} pcs`} />
+        <StatCard label="Purchase entries" icon="receipt_long" tone="neutral" loading={loading} value={purchases.length.toLocaleString()} />
+        <StatCard label="Products restocked" icon="package_2" tone="success" loading={loading} value={summary.length.toLocaleString()} />
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-md">
-        <div className="bg-surface-container-lowest border border-outline-variant rounded-xl p-lg card-shadow">
-          <p className="text-xs text-on-surface-variant font-medium">Total Purchase Spend</p>
-          <p className="text-headline-md font-bold font-data-mono text-primary mt-1">{formatBDT(totalSpend)}</p>
-        </div>
-        <div className="bg-surface-container-lowest border border-outline-variant rounded-xl p-lg card-shadow">
-          <p className="text-xs text-on-surface-variant font-medium">Total Units Purchased</p>
-          <p className="text-headline-md font-bold font-data-mono mt-1">{totalUnitsBought.toLocaleString()} pcs</p>
-        </div>
-        <div className="bg-surface-container-lowest border border-outline-variant rounded-xl p-lg card-shadow">
-          <p className="text-xs text-on-surface-variant font-medium">Purchase Entries</p>
-          <p className="text-headline-md font-bold font-data-mono mt-1">{purchases.length}</p>
-        </div>
-        <div className="bg-surface-container-lowest border border-outline-variant rounded-xl p-lg card-shadow">
-          <p className="text-xs text-on-surface-variant font-medium">Distinct Products Restocked</p>
-          <p className="text-headline-md font-bold font-data-mono mt-1">{summary.length}</p>
-        </div>
-      </div>
-
-      <section className="bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-sm px-lg pt-sm border-b border-outline-variant bg-surface-container-low">
-          <div className="flex gap-sm">
-            <button
-              type="button"
-              onClick={() => setActiveTab('history')}
-              className={`px-md py-3 text-sm font-semibold border-b-2 transition-colors ${
-                activeTab === 'history' ? 'border-primary text-primary' : 'border-transparent text-on-surface-variant'
-              }`}
-            >
-              Purchase Log (Batch History)
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('summary')}
-              className={`px-md py-3 text-sm font-semibold border-b-2 transition-colors ${
-                activeTab === 'summary' ? 'border-primary text-primary' : 'border-transparent text-on-surface-variant'
-              }`}
-            >
-              Per-Product Summary (Count & Cost)
-            </button>
-          </div>
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter by product or supplier..."
-            className="bg-surface border border-outline-variant rounded-lg px-3 py-1.5 text-sm mb-2 sm:mb-0"
+      <Card className="overflow-hidden">
+        <div className="flex flex-col gap-3 border-b border-outline-variant px-4 sm:flex-row sm:items-center sm:justify-between">
+          <Tabs
+            value={activeTab}
+            onChange={setActiveTab}
+            tabs={[
+              { key: 'history', label: 'Purchase log', count: purchases.length },
+              { key: 'summary', label: 'Per-product summary', count: summary.length },
+            ] as const}
           />
+          <SearchInput value={search} onChange={setSearch} placeholder="Filter by product or supplier" size="sm" className="pb-3 sm:w-72 sm:pb-0" />
         </div>
 
-        <div className="overflow-x-auto custom-scrollbar">
+        <div className="custom-scrollbar overflow-x-auto">
           {activeTab === 'history' ? (
-            <table className="w-full text-left border-collapse text-sm">
-              <thead className="bg-theme-table-header border-b border-theme-table-border">
+            <table className="ui-table min-w-[880px]">
+              <thead>
                 <tr>
-                  <th className="p-md font-bold">Date</th>
-                  <th className="p-md font-bold">Product</th>
-                  <th className="p-md font-bold">Variation</th>
-                  <th className="p-md font-bold">Supplier</th>
-                  <th className="p-md font-bold">Qty</th>
-                  <th className="p-md font-bold">Unit Cost</th>
-                  <th className="p-md font-bold">Total Cost</th>
-                  <th className="p-md font-bold">Note</th>
-                  <th className="p-md text-right font-bold">Action</th>
+                  <th>Date</th>
+                  <th>Product</th>
+                  <th>Variation</th>
+                  <th>Supplier</th>
+                  <th className="num">Qty</th>
+                  <th className="num">Unit cost</th>
+                  <th className="num">Total cost</th>
+                  <th>Note</th>
+                  <th className="text-right"><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-outline-variant">
+              <tbody>
                 {loading ? (
-                  <tr><td colSpan={9} className="p-xl text-center text-on-surface-variant">Loading purchase ledger...</td></tr>
-                ) : filteredPurchases.map((p) => (
-                  <tr key={p.id} className="hover:bg-surface-container-high">
-                    <td className="p-md font-data-mono text-xs">{p.purchase_date}</td>
-                    <td className="p-md font-bold">{p.product_name}</td>
-                    <td className="p-md text-on-surface-variant">{p.variation || 'Standard'}</td>
-                    <td className="p-md">{p.supplier}</td>
-                    <td className="p-md font-data-mono font-bold">{p.qty}</td>
-                    <td className="p-md font-data-mono">{formatBDT(p.unit_cost)}</td>
-                    <td className="p-md font-data-mono font-bold text-primary">{formatBDT(p.total_cost)}</td>
-                    <td className="p-md text-xs text-on-surface-variant">{p.note || '—'}</td>
-                    <td className="p-md text-right">
-                      <Button variant="ghost" size="xs" iconOnly iconLeft="delete" onClick={() => handleDeletePurchase(p.id)} />
-                    </td>
-                  </tr>
-                ))}
-                {!loading && filteredPurchases.length === 0 && (
-                  <tr><td colSpan={9} className="p-xl text-center text-on-surface-variant">No purchases recorded yet. Click "Record Product Purchase" to log your first restock batch.</td></tr>
+                  <TableSkeleton rows={6} cols={9} />
+                ) : (
+                  filteredPurchases.map((p) => (
+                    <tr key={p.id}>
+                      <td className="whitespace-nowrap tabular-nums text-on-surface-variant">{p.purchase_date}</td>
+                      <td className="font-medium">{p.product_name}</td>
+                      <td className="text-on-surface-variant">{p.variation || 'Standard'}</td>
+                      <td>{p.supplier}</td>
+                      <td className="num font-semibold">{p.qty}</td>
+                      <td className="num">{formatBDT(p.unit_cost)}</td>
+                      <td className="num font-semibold">{formatBDT(p.total_cost)}</td>
+                      <td className="max-w-[200px] truncate text-xs text-on-surface-variant">{p.note || '—'}</td>
+                      <td className="text-right">
+                        <Button variant="ghost" size="sm" iconOnly iconLeft="delete" title="Delete purchase record" onClick={() => confirmDeletePurchase(p)} className="hover:!text-error" />
+                      </td>
+                    </tr>
+                  ))
                 )}
               </tbody>
             </table>
           ) : (
-            <table className="w-full text-left border-collapse text-sm">
-              <thead className="bg-theme-table-header border-b border-theme-table-border">
+            <table className="ui-table min-w-[760px]">
+              <thead>
                 <tr>
-                  <th className="p-md font-bold">Product</th>
-                  <th className="p-md font-bold">Times Purchased</th>
-                  <th className="p-md font-bold">Total Qty Bought</th>
-                  <th className="p-md font-bold">Avg Unit Cost</th>
-                  <th className="p-md font-bold">Last Purchase Price</th>
-                  <th className="p-md font-bold">Total Spent</th>
-                  <th className="p-md font-bold">Last Bought Date</th>
+                  <th>Product</th>
+                  <th className="num">Times purchased</th>
+                  <th className="num">Total qty</th>
+                  <th className="num">Avg unit cost</th>
+                  <th className="num">Last price</th>
+                  <th className="num">Total spent</th>
+                  <th>Last bought</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-outline-variant">
-                {summary.map((s) => (
-                  <tr key={`${s.product_id}-${s.name}`} className="hover:bg-surface-container-high">
-                    <td className="p-md font-bold">{s.name}</td>
-                    <td className="p-md font-data-mono font-bold text-primary">{s.count}x</td>
-                    <td className="p-md font-data-mono">{s.totalQty} pcs</td>
-                    <td className="p-md font-data-mono">{formatBDT(s.totalQty > 0 ? s.totalCost / s.totalQty : 0)}</td>
-                    <td className="p-md font-data-mono">{formatBDT(s.lastCost)}</td>
-                    <td className="p-md font-data-mono font-bold text-primary">{formatBDT(s.totalCost)}</td>
-                    <td className="p-md font-data-mono text-xs">{s.lastDate}</td>
+              <tbody>
+                {filteredSummary.map((s) => (
+                  <tr key={`${s.product_id}-${s.name}`}>
+                    <td className="font-medium">{s.name}</td>
+                    <td className="num">{s.count}×</td>
+                    <td className="num">{s.totalQty} pcs</td>
+                    <td className="num">{formatBDT(s.totalQty > 0 ? s.totalCost / s.totalQty : 0)}</td>
+                    <td className="num">{formatBDT(s.lastCost)}</td>
+                    <td className="num font-semibold">{formatBDT(s.totalCost)}</td>
+                    <td className="whitespace-nowrap tabular-nums text-on-surface-variant">{s.lastDate}</td>
                   </tr>
                 ))}
-                {summary.length === 0 && (
-                  <tr><td colSpan={7} className="p-xl text-center text-on-surface-variant">No purchase summaries yet.</td></tr>
-                )}
               </tbody>
             </table>
           )}
         </div>
-      </section>
 
-      {showModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-black/60 backdrop-blur-md" onClick={() => setShowModal(false)} />
-          <form onSubmit={handleAddPurchase} className="relative w-full max-w-lg bg-surface rounded-2xl border border-outline-variant shadow-2xl overflow-hidden">
-            <div className="p-lg border-b border-outline-variant flex justify-between items-center bg-surface-container-low">
-              <h3 className="font-headline-md font-bold">Record Product Purchase</h3>
-              <Button type="button" variant="ghost" size="sm" iconOnly iconLeft="close" onClick={() => setShowModal(false)} />
-            </div>
-            <div className="p-lg space-y-md text-sm">
-              <div>
-                <label className="block text-xs text-on-surface-variant mb-1">Select Product (MySQL Catalog)</label>
-                <select
-                  value={selectedProductId}
-                  onChange={(e) => handleProductPick(Number(e.target.value))}
-                  className="w-full bg-surface border border-outline-variant rounded-lg px-3 py-2"
-                >
-                  {catalogProducts.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} (Stock: {c.current_stock})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="grid grid-cols-2 gap-md">
-                <div>
-                  <label className="block text-xs text-on-surface-variant mb-1">Variation (Optional)</label>
-                  <input type="text" value={variation} onChange={(e) => setVariation(e.target.value)} placeholder="e.g. Black-110cm" className="w-full bg-surface border border-outline-variant rounded-lg px-3 py-2" />
-                </div>
-                <div>
-                  <label className="block text-xs text-on-surface-variant mb-1">Purchase Date</label>
-                  <input type="date" value={purchaseDate} onChange={(e) => setPurchaseDate(e.target.value)} className="w-full bg-surface border border-outline-variant rounded-lg px-3 py-2 font-data-mono" />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-md">
-                <div>
-                  <label className="block text-xs text-on-surface-variant mb-1">Quantity Bought</label>
-                  <input type="number" min="1" required value={qty} onChange={(e) => setQty(e.target.value)} className="w-full bg-surface border border-outline-variant rounded-lg px-3 py-2 font-data-mono" />
-                </div>
-                <div>
-                  <label className="block text-xs text-on-surface-variant mb-1">Unit Purchase Price (৳)</label>
-                  <input type="number" min="0" required value={unitCost} onChange={(e) => setUnitCost(e.target.value)} className="w-full bg-surface border border-outline-variant rounded-lg px-3 py-2 font-data-mono" />
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs text-on-surface-variant mb-1">Supplier / Market Name</label>
-                <input type="text" value={supplier} onChange={(e) => setSupplier(e.target.value)} placeholder="e.g. Islampur Wholesale" className="w-full bg-surface border border-outline-variant rounded-lg px-3 py-2" />
-              </div>
-              <div>
-                <label className="block text-xs text-on-surface-variant mb-1">Note</label>
-                <input type="text" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Batch / invoice reference" className="w-full bg-surface border border-outline-variant rounded-lg px-3 py-2" />
-              </div>
-              <label className="flex items-center gap-2 text-xs text-on-surface-variant">
-                <input type="checkbox" checked={syncMysqlStock} onChange={(e) => setSyncMysqlStock(e.target.checked)} className="rounded border-outline-variant text-primary" />
-                Increment <code className="text-primary">products.current_stock</code> & update <code className="text-primary">products.purchase_price</code> in MySQL
-              </label>
-              <div className="bg-surface-container-low p-sm rounded-lg flex justify-between items-center font-bold">
-                <span>Total Purchase Cost</span>
-                <span className="font-data-mono text-primary">{formatBDT((Number(qty) || 0) * (Number(unitCost) || 0))}</span>
-              </div>
-            </div>
-            <div className="p-md bg-surface-container-low border-t border-outline-variant flex justify-end gap-sm">
-              <Button type="button" variant="secondary" size="sm" onClick={() => setShowModal(false)}>Cancel</Button>
-              <Button type="submit" variant="primary" size="sm" iconLeft="save" isLoading={saving} loadingText="Saving...">Save Purchase</Button>
-            </div>
-          </form>
-        </div>
-      )}
+        {!loading && activeTab === 'history' && filteredPurchases.length === 0 && (
+          <EmptyState
+            icon="inventory_2"
+            title={purchases.length === 0 ? 'No purchases recorded yet' : 'No purchases match your filter'}
+            description={purchases.length === 0 ? 'Log your first restock batch to start tracking cost and frequency.' : 'Try a different product or supplier name.'}
+            action={
+              purchases.length === 0 ? (
+                <Button variant="primary" size="sm" iconLeft="add_box" onClick={() => setShowModal(true)}>
+                  Record purchase
+                </Button>
+              ) : undefined
+            }
+          />
+        )}
+        {!loading && activeTab === 'summary' && filteredSummary.length === 0 && (
+          <EmptyState icon="analytics" title="No purchase summaries yet" description="Summaries appear once purchases are recorded." />
+        )}
+      </Card>
 
-      {toast && (
-        <div className="fixed bottom-6 right-6 z-50 bg-surface border border-primary/40 text-on-surface px-md py-sm rounded-xl shadow-xl text-sm max-w-md">
-          {toast}
+      <Modal
+        open={showModal}
+        onClose={() => setShowModal(false)}
+        as="form"
+        onSubmit={handleAddPurchase}
+        title="Record product purchase"
+        description="Adds an entry to the purchase log."
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setShowModal(false)}>Cancel</Button>
+            <Button type="submit" variant="primary" iconLeft="save" isLoading={saving} loadingText="Saving…">
+              Save purchase
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <Field label="Product" htmlFor="pp-product">
+            <select id="pp-product" value={selectedProductId} onChange={(e) => handleProductPick(Number(e.target.value))} className="ui-input">
+              {catalogProducts.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} (Stock: {c.current_stock})
+                </option>
+              ))}
+            </select>
+          </Field>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field label="Variation" hint="Optional" htmlFor="pp-var">
+              <input id="pp-var" type="text" value={variation} onChange={(e) => setVariation(e.target.value)} placeholder="e.g. Black-110cm" className="ui-input" />
+            </Field>
+            <Field label="Purchase date" htmlFor="pp-date">
+              <input id="pp-date" type="date" value={purchaseDate} onChange={(e) => setPurchaseDate(e.target.value)} className="ui-input tabular-nums" />
+            </Field>
+            <Field label="Quantity" htmlFor="pp-qty" required>
+              <input id="pp-qty" type="number" inputMode="numeric" min="1" required value={qty} onChange={(e) => setQty(e.target.value)} className="ui-input tabular-nums" />
+            </Field>
+            <MoneyField id="pp-cost" label="Unit purchase price" value={unitCost} onChange={setUnitCost} required min="0" />
+          </div>
+          <Field label="Supplier / market" htmlFor="pp-sup">
+            <input id="pp-sup" type="text" value={supplier} onChange={(e) => setSupplier(e.target.value)} placeholder="e.g. Islampur Wholesale" className="ui-input" />
+          </Field>
+          <Field label="Note" htmlFor="pp-note">
+            <input id="pp-note" type="text" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Batch or invoice reference" className="ui-input" />
+          </Field>
+          <label className="flex items-start gap-2.5 rounded-lg border border-outline-variant p-3 text-[13px] text-on-surface-variant">
+            <input type="checkbox" className="mt-0.5" checked={syncMysqlStock} onChange={(e) => setSyncMysqlStock(e.target.checked)} />
+            <span>
+              Add this quantity to product stock and set the product’s purchase price to this cost
+            </span>
+          </label>
+          <div className="flex items-baseline justify-between rounded-lg bg-primary-soft px-4 py-3">
+            <span className="text-[13px] font-semibold text-on-primary-soft">Total purchase cost</span>
+            <span className="text-lg font-bold tabular-nums text-on-surface">{formatBDT((Number(qty) || 0) * (Number(unitCost) || 0))}</span>
+          </div>
         </div>
-      )}
+      </Modal>
     </div>
   );
 }

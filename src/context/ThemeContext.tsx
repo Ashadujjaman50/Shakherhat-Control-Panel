@@ -1,6 +1,9 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 
+/** Resolved, painted theme. */
 export type Theme = 'light' | 'dark';
+/** What the user picked. "system" follows the OS setting. */
+export type ThemePreference = 'light' | 'dark' | 'system';
 
 export interface ThemeColors {
   primary_color: string;
@@ -21,41 +24,51 @@ export interface ThemeColors {
 
 export type LightThemeColors = ThemeColors;
 
+/* Shakherhat brand defaults — mirror the tokens in src/index.css */
 export const DEFAULT_LIGHT_COLORS: ThemeColors = {
-  primary_color: '#15803c',
-  secondary_color: '#475569',
-  sidebar_color: '#ffffff',
-  header_color: '#ffffff',
-  background_color: '#f8fafc',
-  surface_color: '#ffffff',
-  card_border_color: '#cbd5e1',
-  sidebar_border_color: '#cbd5e1',
-  header_border_color: '#cbd5e1',
-  text_color: '#0f172a',
-  success_color: '#15803c',
-  warning_color: '#d97706',
-  danger_color: '#dc2626',
-  info_color: '#2563eb'
+  primary_color: '#6F3E9E',
+  secondary_color: '#FF6B0B',
+  sidebar_color: '#FFFFFF',
+  header_color: '#FFFFFF',
+  background_color: '#F7F5FA',
+  surface_color: '#FFFFFF',
+  card_border_color: '#E8E2ED',
+  sidebar_border_color: '#E8E2ED',
+  header_border_color: '#E8E2ED',
+  text_color: '#211A27',
+  success_color: '#15803D',
+  warning_color: '#B45309',
+  danger_color: '#DC2626',
+  info_color: '#2563EB',
 };
 
 export const DEFAULT_DARK_COLORS: ThemeColors = {
-  primary_color: '#79db8c',
-  secondary_color: '#bec6e0',
-  sidebar_color: '#102034',
-  header_color: '#102034',
-  background_color: '#031427',
-  surface_color: '#031427',
-  card_border_color: '#3f4a3f',
-  sidebar_border_color: '#3f4a3f',
-  header_border_color: '#3f4a3f',
-  text_color: '#d3e4fe',
-  success_color: '#79db8c',
-  warning_color: '#d97706',
-  danger_color: '#ffb4ab',
-  info_color: '#2563eb'
+  primary_color: '#7C49AE',
+  secondary_color: '#FF6B0B',
+  sidebar_color: '#1B1820',
+  header_color: '#17141C',
+  background_color: '#17141C',
+  surface_color: '#211D27',
+  card_border_color: '#39313F',
+  sidebar_border_color: '#39313F',
+  header_border_color: '#39313F',
+  text_color: '#F7F4FA',
+  success_color: '#4ADE80',
+  warning_color: '#FBBF24',
+  danger_color: '#F87171',
+  info_color: '#60A5FA',
 };
 
 export const DESIGN_DARK_COLORS = DEFAULT_DARK_COLORS;
+
+const STORAGE = {
+  preference: 'theme',
+  light: 'light_theme_colors',
+  dark: 'dark_theme_colors',
+  version: 'sh_theme_version',
+};
+/** Bumped when the brand design system changed; older custom palettes are discarded once. */
+const THEME_VERSION = '2';
 
 export function sanitizeThemeColors(parsed: any, defaults: ThemeColors): ThemeColors {
   if (!parsed || typeof parsed !== 'object') return { ...defaults };
@@ -74,12 +87,126 @@ export function sanitizeThemeColors(parsed: any, defaults: ThemeColors): ThemeCo
     success_color: parsed.success_color || defaults.success_color,
     warning_color: parsed.warning_color || defaults.warning_color,
     danger_color: parsed.danger_color || defaults.danger_color,
-    info_color: parsed.info_color || defaults.info_color
+    info_color: parsed.info_color || defaults.info_color,
   };
 }
 
+export function getContrastTextColor(hexColor: string): string {
+  if (!hexColor || !/^#([A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})$/i.test(hexColor)) return '#ffffff';
+  let hex = hexColor.replace('#', '');
+  if (hex.length === 3) hex = hex.split('').map((c) => c + c).join('');
+  // WCAG relative luminance: pick whichever ink gives the higher contrast ratio.
+  const lin = (i: number) => {
+    const v = parseInt(hex.substring(i, i + 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const L = 0.2126 * lin(0) + 0.7152 * lin(2) + 0.0722 * lin(4);
+  const darkInk = 0.0123; // luminance of #211A27
+  const contrastWhite = 1.05 / (L + 0.05);
+  const contrastDark = (L + 0.05) / (darkInk + 0.05);
+  return contrastDark > contrastWhite ? '#211A27' : '#ffffff';
+}
+
+/**
+ * Which CSS tokens each customizable color drives. A field is only written
+ * to the document when it differs from the brand default, so an untouched
+ * theme always renders from the full design-system tokens in index.css.
+ */
+const FIELD_TOKENS: Record<keyof ThemeColors, string[]> = {
+  primary_color: ['--color-brand', '--color-brand-hover', '--color-primary'],
+  secondary_color: ['--color-accent', '--color-accent-hover'],
+  sidebar_color: ['--color-sidebar'],
+  header_color: ['--color-header'],
+  background_color: ['--color-background'],
+  surface_color: ['--color-surface', '--color-surface-container-lowest', '--color-surface-raised'],
+  card_border_color: ['--color-outline-variant'],
+  sidebar_border_color: ['--sidebar-border-color'],
+  header_border_color: ['--header-border-color'],
+  text_color: ['--color-on-surface', '--color-on-background'],
+  success_color: ['--color-success'],
+  warning_color: ['--color-warning'],
+  danger_color: ['--color-error'],
+  info_color: ['--color-info'],
+};
+
+const ALL_TOKENS = Array.from(
+  new Set([...Object.values(FIELD_TOKENS).flat(), '--color-on-brand', '--color-on-accent'])
+);
+
+export function clearCssVariables() {
+  const root = document.documentElement;
+  ALL_TOKENS.forEach((p) => root.style.removeProperty(p));
+}
+
+export function applyCssVariables(colors: ThemeColors, mode: Theme = 'light') {
+  const defaults = mode === 'dark' ? DEFAULT_DARK_COLORS : DEFAULT_LIGHT_COLORS;
+  const root = document.documentElement;
+  clearCssVariables();
+  (Object.keys(FIELD_TOKENS) as (keyof ThemeColors)[]).forEach((key) => {
+    const value = colors[key];
+    if (!value || value.toLowerCase() === defaults[key].toLowerCase()) return;
+    FIELD_TOKENS[key].forEach((token) => root.style.setProperty(token, value));
+    if (key === 'primary_color') root.style.setProperty('--color-on-brand', getContrastTextColor(value));
+    if (key === 'secondary_color') root.style.setProperty('--color-on-accent', getContrastTextColor(value));
+  });
+}
+
+function readPreference(): ThemePreference {
+  try {
+    const v = localStorage.getItem(STORAGE.preference);
+    if (v === 'light' || v === 'dark' || v === 'system') return v;
+  } catch {}
+  return 'system';
+}
+
+function systemTheme(): Theme {
+  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+function readColors(key: string, defaults: ThemeColors): ThemeColors {
+  try {
+    if (localStorage.getItem(STORAGE.version) !== THEME_VERSION) return defaults;
+    const cached = localStorage.getItem(key);
+    if (cached) return sanitizeThemeColors(JSON.parse(cached), defaults);
+  } catch {}
+  return defaults;
+}
+
+/**
+ * One-time migration from the previous (green) design: stale custom palettes are
+ * discarded locally and on the server so the Shakherhat brand tokens apply.
+ * Shared promise so StrictMode's double effect run cannot race the reset.
+ */
+let migration: Promise<boolean> | null = null;
+function migrateOnce(): Promise<boolean> {
+  if (migration) return migration;
+  try {
+    if (localStorage.getItem(STORAGE.version) === THEME_VERSION) {
+      migration = Promise.resolve(true);
+      return migration;
+    }
+    localStorage.removeItem(STORAGE.light);
+    localStorage.removeItem(STORAGE.dark);
+  } catch {}
+  migration = fetch('/api/settings/theme/reset', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  })
+    .then((res) => {
+      if (res.ok) localStorage.setItem(STORAGE.version, THEME_VERSION);
+      return res.ok;
+    })
+    .catch(() => false);
+  return migration;
+}
+
 interface ThemeContextType {
+  /** Resolved theme currently painted. */
   theme: Theme;
+  /** User preference (light / dark / system). */
+  preference: ThemePreference;
+  setPreference: (p: ThemePreference) => void;
   toggleTheme: () => void;
   isLoading: boolean;
   lightColors: ThemeColors;
@@ -94,289 +221,168 @@ interface ThemeContextType {
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
-export function getContrastTextColor(hexColor: string): string {
-  if (!hexColor || !/^#([A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})$/i.test(hexColor)) {
-    return '#ffffff';
-  }
-  let hex = hexColor.replace('#', '');
-  if (hex.length === 3) {
-    hex = hex.split('').map(c => c + c).join('');
-  }
-  const r = parseInt(hex.substring(0, 2), 16);
-  const g = parseInt(hex.substring(2, 4), 16);
-  const b = parseInt(hex.substring(4, 6), 16);
-  const yiq = (r * 299 + g * 587 + b * 114) / 1000;
-  return yiq >= 165 ? '#0f172a' : '#ffffff';
-}
-
-export function applyCssVariables(colors: ThemeColors) {
-  const root = document.documentElement;
-  const primaryVal = colors.primary_color || '#15803c';
-  const successVal = colors.success_color || '#15803c';
-  const successOnText = getContrastTextColor(successVal);
-  const cardBorder = colors.card_border_color || (colors as any).border_color || '#cbd5e1';
-  const sidebarBorder = colors.sidebar_border_color || (colors as any).border_color || '#cbd5e1';
-  const headerBorder = colors.header_border_color || (colors as any).border_color || '#cbd5e1';
-
-  root.style.setProperty('--color-primary', primaryVal);
-  root.style.setProperty('--color-primary-container', primaryVal);
-  root.style.setProperty('--color-secondary', colors.secondary_color);
-  root.style.setProperty('--color-sidebar', colors.sidebar_color);
-  root.style.setProperty('--color-header', colors.header_color);
-  root.style.setProperty('--color-background', colors.background_color);
-  root.style.setProperty('--color-surface', colors.surface_color);
-  root.style.setProperty('--color-surface-container-lowest', colors.surface_color);
-  root.style.setProperty('--color-surface-container-low', colors.background_color);
-  root.style.setProperty('--color-surface-container', colors.surface_color);
-  
-  root.style.setProperty('--card-border-color', cardBorder);
-  root.style.setProperty('--sidebar-border-color', sidebarBorder);
-  root.style.setProperty('--header-border-color', headerBorder);
-
-  root.style.setProperty('--color-outline', cardBorder);
-  root.style.setProperty('--color-outline-variant', cardBorder);
-
-  root.style.setProperty('--color-on-surface', colors.text_color);
-  root.style.setProperty('--color-on-background', colors.text_color);
-  root.style.setProperty('--color-on-surface-variant', colors.text_color);
-  root.style.setProperty('--color-success', successVal);
-  root.style.setProperty('--color-on-success', successOnText);
-  root.style.setProperty('--color-on-primary', successOnText);
-  root.style.setProperty('--color-warning', colors.warning_color);
-  root.style.setProperty('--color-error', colors.danger_color);
-  root.style.setProperty('--color-info', colors.info_color);
-}
-
-export function clearCssVariables() {
-  const root = document.documentElement;
-  const props = [
-    '--color-primary', '--color-primary-container', '--color-secondary',
-    '--color-sidebar', '--color-header', '--color-background', '--color-surface',
-    '--color-surface-container-lowest', '--color-surface-container-low',
-    '--color-surface-container', '--card-border-color', '--sidebar-border-color',
-    '--header-border-color', '--color-outline', '--color-outline-variant',
-    '--color-on-surface', '--color-on-background', '--color-on-surface-variant',
-    '--color-success', '--color-warning', '--color-error', '--color-info'
-  ];
-  props.forEach(p => root.style.removeProperty(p));
-}
-
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setTheme] = useState<Theme>(() => {
-    return (localStorage.getItem('theme') as Theme) || 'dark';
-  });
+  const [preference, setPreferenceState] = useState<ThemePreference>(readPreference);
+  const [systemPref, setSystemPref] = useState<Theme>(systemTheme);
+  const theme: Theme = preference === 'system' ? systemPref : preference;
 
-  const [lightColors, setLightColors] = useState<ThemeColors>(() => {
-    const cached = localStorage.getItem('light_theme_colors');
-    if (cached) {
-      try { return sanitizeThemeColors(JSON.parse(cached), DEFAULT_LIGHT_COLORS); } catch (e) {}
-    }
-    return DEFAULT_LIGHT_COLORS;
-  });
-
-  const [darkColors, setDarkColors] = useState<ThemeColors>(() => {
-    const cached = localStorage.getItem('dark_theme_colors');
-    if (cached) {
-      try { return sanitizeThemeColors(JSON.parse(cached), DEFAULT_DARK_COLORS); } catch (e) {}
-    }
-    return DEFAULT_DARK_COLORS;
-  });
-
+  const [lightColors, setLightColors] = useState<ThemeColors>(() => readColors(STORAGE.light, DEFAULT_LIGHT_COLORS));
+  const [darkColors, setDarkColors] = useState<ThemeColors>(() => readColors(STORAGE.dark, DEFAULT_DARK_COLORS));
   const [isLoading, setIsLoading] = useState(true);
+  const firstPaint = useRef(true);
 
-  const previewThemeColors = useCallback((mode: Theme, colors: ThemeColors) => {
-    const sanitized = sanitizeThemeColors(colors, mode === 'light' ? DEFAULT_LIGHT_COLORS : DEFAULT_DARK_COLORS);
-    if (mode === theme) {
-      applyCssVariables(sanitized);
-    }
-  }, [theme]);
-
-  // Fetch initial theme and colors from backend
+  // Follow OS changes while in "system" mode
   useEffect(() => {
-    const fetchTheme = async () => {
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!mq) return;
+    const onChange = () => setSystemPref(mq.matches ? 'dark' : 'light');
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  // Paint: dark class, color-scheme meta, custom overrides; animate only after first paint
+  useEffect(() => {
+    const root = document.documentElement;
+    if (!firstPaint.current) {
+      root.classList.add('theme-transition');
+      window.setTimeout(() => root.classList.remove('theme-transition'), 260);
+    }
+    firstPaint.current = false;
+    root.classList.toggle('dark', theme === 'dark');
+    applyCssVariables(theme === 'dark' ? darkColors : lightColors, theme);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#17141C' : '#F7F5FA');
+  }, [theme, lightColors, darkColors]);
+
+  // Initial sync with server-stored settings (SQLite)
+  useEffect(() => {
+    let cancelled = false;
+    const run = async () => {
       try {
+        const migrated = await migrateOnce();
+
         const response = await fetch('/api/settings/theme');
         const data = await response.json();
-        if (data.success) {
-          const cachedTheme = localStorage.getItem('theme') as Theme | null;
-          if (cachedTheme) {
-            setTheme(cachedTheme);
-            if (data.theme !== cachedTheme) {
-              fetch('/api/settings/theme', {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ theme: cachedTheme }),
-              }).catch(() => {});
-            }
-          } else if (data.theme) {
-            setTheme(data.theme);
-            localStorage.setItem('theme', data.theme);
-          }
+        if (cancelled || !data?.success) return;
+        if (!migrated) {
+          // Server still holds the pre-redesign palette; keep brand tokens for now.
+          data.light_colors = null;
+          data.dark_colors = null;
+        }
 
-          // Light colors sync & persistence
-          const cachedLight = localStorage.getItem('light_theme_colors');
-          if (data.light_colors) {
-            const serverLight = sanitizeThemeColors(data.light_colors, DEFAULT_LIGHT_COLORS);
-            const localLight = cachedLight ? sanitizeThemeColors(JSON.parse(cachedLight), DEFAULT_LIGHT_COLORS) : null;
-            const activeLight = localLight || serverLight;
-            setLightColors(activeLight);
-            localStorage.setItem('light_theme_colors', JSON.stringify(activeLight));
-
-            if (localLight && JSON.stringify(localLight) !== JSON.stringify(serverLight)) {
-              fetch('/api/settings/theme', {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ mode: 'light', colors: localLight }),
-              }).catch(() => {});
-            }
-          }
-
-          // Dark colors sync & persistence
-          const cachedDark = localStorage.getItem('dark_theme_colors');
-          if (data.dark_colors) {
-            const serverDark = sanitizeThemeColors(data.dark_colors, DEFAULT_DARK_COLORS);
-            const localDark = cachedDark ? sanitizeThemeColors(JSON.parse(cachedDark), DEFAULT_DARK_COLORS) : null;
-            const activeDark = localDark || serverDark;
-            setDarkColors(activeDark);
-            localStorage.setItem('dark_theme_colors', JSON.stringify(activeDark));
-
-            if (localDark && JSON.stringify(localDark) !== JSON.stringify(serverDark)) {
-              fetch('/api/settings/theme', {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ mode: 'dark', colors: localDark }),
-              }).catch(() => {});
-            }
-          }
+        if (data.light_colors) {
+          const serverLight = sanitizeThemeColors(data.light_colors, DEFAULT_LIGHT_COLORS);
+          setLightColors(serverLight);
+          localStorage.setItem(STORAGE.light, JSON.stringify(serverLight));
+        }
+        if (data.dark_colors) {
+          const serverDark = sanitizeThemeColors(data.dark_colors, DEFAULT_DARK_COLORS);
+          setDarkColors(serverDark);
+          localStorage.setItem(STORAGE.dark, JSON.stringify(serverDark));
         }
       } catch (error) {
         console.error('Failed to fetch theme:', error);
       } finally {
-        setIsLoading(false);
+        if (!cancelled) setIsLoading(false);
       }
     };
-    fetchTheme();
+    run();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  // Apply theme class and CSS variables to document root
-  useEffect(() => {
-    if (theme === 'dark') {
-      document.documentElement.classList.add('dark');
-      applyCssVariables(darkColors);
-    } else {
-      document.documentElement.classList.remove('dark');
-      applyCssVariables(lightColors);
-    }
-  }, [theme, lightColors, darkColors]);
-
-  const toggleTheme = async () => {
-    const newTheme = theme === 'light' ? 'dark' : 'light';
-    setTheme(newTheme);
-    localStorage.setItem('theme', newTheme);
-    
-    // Apply CSS variables for new theme
-    if (newTheme === 'dark') {
-      document.documentElement.classList.add('dark');
-      applyCssVariables(darkColors);
-    } else {
-      document.documentElement.classList.remove('dark');
-      applyCssVariables(lightColors);
-    }
-
+  const setPreference = useCallback((p: ThemePreference) => {
+    setPreferenceState(p);
     try {
-      await fetch('/api/settings/theme', {
+      localStorage.setItem(STORAGE.preference, p);
+    } catch {}
+    if (p === 'light' || p === 'dark') {
+      fetch('/api/settings/theme', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ theme: newTheme }),
-      });
-    } catch (error) {
-      console.error('Failed to update active theme:', error);
+        body: JSON.stringify({ theme: p }),
+      }).catch(() => {});
     }
-  };
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    setPreference(theme === 'dark' ? 'light' : 'dark');
+  }, [theme, setPreference]);
+
+  const previewThemeColors = useCallback(
+    (mode: Theme, colors: ThemeColors) => {
+      const sanitized = sanitizeThemeColors(colors, mode === 'light' ? DEFAULT_LIGHT_COLORS : DEFAULT_DARK_COLORS);
+      if (mode === theme) applyCssVariables(sanitized, mode);
+    },
+    [theme]
+  );
 
   const saveThemeColors = async (mode: Theme, newColors: ThemeColors): Promise<boolean> => {
-    try {
-      const sanitizedNew = sanitizeThemeColors(newColors, mode === 'light' ? DEFAULT_LIGHT_COLORS : DEFAULT_DARK_COLORS);
-      
-      // Update state & localStorage immediately
-      if (mode === 'light') {
-        setLightColors(sanitizedNew);
-        localStorage.setItem('light_theme_colors', JSON.stringify(sanitizedNew));
-        if (theme === 'light') applyCssVariables(sanitizedNew);
-      } else {
-        setDarkColors(sanitizedNew);
-        localStorage.setItem('dark_theme_colors', JSON.stringify(sanitizedNew));
-        if (theme === 'dark') applyCssVariables(sanitizedNew);
-      }
+    const defaults = mode === 'light' ? DEFAULT_LIGHT_COLORS : DEFAULT_DARK_COLORS;
+    const sanitizedNew = sanitizeThemeColors(newColors, defaults);
+    if (mode === 'light') setLightColors(sanitizedNew);
+    else setDarkColors(sanitizedNew);
+    localStorage.setItem(mode === 'light' ? STORAGE.light : STORAGE.dark, JSON.stringify(sanitizedNew));
 
+    try {
       const response = await fetch('/api/settings/theme', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ theme, mode, colors: sanitizedNew }),
+        body: JSON.stringify({ mode, colors: sanitizedNew }),
       });
-
-      if (response.ok) {
-        const data = await response.json();
-        if (data.success) {
-          if (mode === 'light' && data.light_colors) {
-            const saved = sanitizeThemeColors(data.light_colors, DEFAULT_LIGHT_COLORS);
-            setLightColors(saved);
-            localStorage.setItem('light_theme_colors', JSON.stringify(saved));
-            if (theme === 'light') applyCssVariables(saved);
-          } else if (mode === 'dark' && data.dark_colors) {
-            const saved = sanitizeThemeColors(data.dark_colors, DEFAULT_DARK_COLORS);
-            setDarkColors(saved);
-            localStorage.setItem('dark_theme_colors', JSON.stringify(saved));
-            if (theme === 'dark') applyCssVariables(saved);
-          }
-        }
+      if (!response.ok) return false;
+      const data = await response.json();
+      const saved = mode === 'light' ? data.light_colors : data.dark_colors;
+      if (data.success && saved) {
+        const clean = sanitizeThemeColors(saved, defaults);
+        if (mode === 'light') setLightColors(clean);
+        else setDarkColors(clean);
+        localStorage.setItem(mode === 'light' ? STORAGE.light : STORAGE.dark, JSON.stringify(clean));
       }
       return true;
     } catch (error) {
       console.error(`Failed to save ${mode} theme colors:`, error);
-      return true;
+      return false;
     }
   };
 
   const resetThemeColors = async (mode: Theme): Promise<boolean> => {
+    const defaults = mode === 'light' ? DEFAULT_LIGHT_COLORS : DEFAULT_DARK_COLORS;
+    if (mode === 'light') setLightColors(defaults);
+    else setDarkColors(defaults);
+    localStorage.setItem(mode === 'light' ? STORAGE.light : STORAGE.dark, JSON.stringify(defaults));
     try {
-      const defaults = mode === 'light' ? DEFAULT_LIGHT_COLORS : DEFAULT_DARK_COLORS;
-      if (mode === 'light') {
-        setLightColors(defaults);
-        localStorage.setItem('light_theme_colors', JSON.stringify(defaults));
-        if (theme === 'light') applyCssVariables(defaults);
-      } else {
-        setDarkColors(defaults);
-        localStorage.setItem('dark_theme_colors', JSON.stringify(defaults));
-        if (theme === 'dark') applyCssVariables(defaults);
-      }
-
-      await fetch('/api/settings/theme/reset', {
+      const res = await fetch('/api/settings/theme/reset', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ targetTheme: mode })
+        body: JSON.stringify({ targetTheme: mode }),
       });
-      return true;
+      return res.ok;
     } catch (error) {
       console.error(`Failed to reset ${mode} theme colors:`, error);
-      return true;
+      return false;
     }
   };
 
   return (
-    <ThemeContext.Provider value={{
-      theme,
-      toggleTheme,
-      isLoading,
-      lightColors,
-      darkColors,
-      saveThemeColors,
-      resetThemeColors,
-      previewThemeColors,
-      saveLightColors: (colors) => saveThemeColors('light', colors),
-      resetLightColors: () => resetThemeColors('light'),
-      previewLightColors: (colors) => previewThemeColors('light', colors)
-    }}>
+    <ThemeContext.Provider
+      value={{
+        theme,
+        preference,
+        setPreference,
+        toggleTheme,
+        isLoading,
+        lightColors,
+        darkColors,
+        saveThemeColors,
+        resetThemeColors,
+        previewThemeColors,
+        saveLightColors: (colors) => saveThemeColors('light', colors),
+        resetLightColors: () => resetThemeColors('light'),
+        previewLightColors: (colors) => previewThemeColors('light', colors),
+      }}
+    >
       {children}
     </ThemeContext.Provider>
   );
@@ -384,8 +390,6 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
 export function useTheme() {
   const context = useContext(ThemeContext);
-  if (context === undefined) {
-    throw new Error('useTheme must be used within a ThemeProvider');
-  }
+  if (context === undefined) throw new Error('useTheme must be used within a ThemeProvider');
   return context;
 }

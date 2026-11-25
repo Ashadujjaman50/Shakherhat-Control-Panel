@@ -1,11 +1,21 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.js';
+import { useTheme } from '../context/ThemeContext.js';
 import Button from '../components/ui/Button.js';
+import Icon from '../components/ui/Icon.js';
+import { InlineAlert } from '../components/ui/primitives.js';
+
+const HIGHLIGHTS = [
+  { icon: 'local_shipping', title: 'Pathao & Steadfast in one place', text: 'Book, track and sync courier status without leaving the panel.' },
+  { icon: 'account_balance_wallet', title: 'Profit you can trust', text: 'Daily, weekly and monthly P&L with courier, packaging and return costs.' },
+  { icon: 'groups', title: 'Know your customers', text: 'Phone directory, repeat-buyer segments and SMS offer campaigns.' },
+];
 
 export default function Login() {
   const navigate = useNavigate();
   const { login, logout } = useAuth();
+  const { theme, toggleTheme } = useTheme();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -31,7 +41,7 @@ export default function Login() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ email, password, rememberMe })
+        body: JSON.stringify({ email, password, rememberMe }),
       });
       const data = await res.json();
 
@@ -39,7 +49,7 @@ export default function Login() {
         throw new Error(data.error || 'Invalid email or password');
       }
 
-      if (data.user.user_type !== "admin") {
+      if (data.user.user_type !== 'admin') {
         logout();
         sessionStorage.setItem('login_error', 'Access denied. Only Admin users can access this Admin Panel.');
         window.location.reload();
@@ -56,161 +66,141 @@ export default function Login() {
   };
 
   return (
-    <div className="min-h-screen w-full flex bg-background text-on-surface font-body-md selection:bg-primary selection:text-white transition-colors duration-200">
-      {/* Left Panel - Hero Branding (Centered 480px Container) */}
-      <section className="hidden lg:flex w-[48%] bg-[#031427] text-white p-12 flex-col justify-between items-center relative overflow-hidden border-r border-white/10">
-        {/* Header Branding */}
-        <div className="w-full max-w-[480px] flex items-center gap-3">
-          <div className="w-10 h-10 bg-white rounded-xl flex items-center justify-center shadow-md p-1.5 shrink-0">
-            <img src="/logo.png" alt="Logo" className="w-full h-full object-contain" />
-          </div>
-          <div>
-            <h1 className="text-xl font-bold tracking-tight text-white">LogisticsPro</h1>
-            <p className="text-xs text-gray-400">Enterprise Logistics Suite</p>
+    <div className="flex min-h-dvh w-full bg-background text-on-surface">
+      {/* ---------- Brand panel ---------- */}
+      <section className="relative hidden w-[46%] max-w-[680px] flex-col justify-between overflow-hidden bg-[#2A1740] p-12 text-white lg:flex">
+        {/* One restrained ring echoing the logo's peach circle — no glows or blurs. */}
+        <div aria-hidden="true" className="pointer-events-none absolute -right-40 -top-40 h-[520px] w-[520px] rounded-full border-[56px] border-brand-peach/10" />
+
+        <div className="relative flex items-center gap-3">
+          <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-white shadow-sm">
+            <img src="/logo.png" alt="" className="h-8 w-8 object-contain" />
+          </span>
+          <div className="leading-tight">
+            <p className="text-lg font-bold tracking-[-0.01em]">Shakherhat</p>
+            <p lang="bn" className="font-bangla text-sm text-white/70">শখেরহাট</p>
           </div>
         </div>
 
-        {/* Center Hero Block (Vertically Centered, Left-Aligned Text inside 480px) */}
-        <div className="w-full max-w-[480px] my-auto space-y-6 text-left">
-          {/* Feature Showcase Card */}
-          <div className="w-full bg-[#0b1c30] rounded-2xl p-6 border border-white/10 shadow-xl space-y-4">
-            <div className="flex items-center justify-between border-b border-white/10 pb-4">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-primary/20 flex items-center justify-center text-primary shrink-0">
-                  <span className="material-symbols-outlined text-[22px]">local_shipping</span>
-                </div>
-                <div>
-                  <h4 className="text-sm font-bold text-white">Pathao Courier Integration</h4>
-                  <p className="text-[11px] text-gray-400">Automated Dispatch Synchronization</p>
-                </div>
-              </div>
-              <span className="px-2.5 py-1 rounded-full bg-primary/20 text-primary text-[11px] font-bold uppercase tracking-wider">
-                Live Sync
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div className="bg-[#000f21] p-3.5 rounded-xl border border-white/5 space-y-1">
-                <p className="text-[11px] text-gray-400 font-medium">Active Consignments</p>
-                <p className="text-xl font-bold text-white font-data-mono">1,248</p>
-              </div>
-              <div className="bg-[#000f21] p-3.5 rounded-xl border border-white/5 space-y-1">
-                <p className="text-[11px] text-gray-400 font-medium">Sync Success Rate</p>
-                <p className="text-xl font-bold text-primary font-data-mono">99.8%</p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 pt-1 text-[12px] text-gray-300">
-              <span className="material-symbols-outlined text-primary text-[16px]">check_circle</span>
-              <span>Real-time status updates & Pathao API logging active</span>
-            </div>
-          </div>
-
-          {/* Typography */}
-          <div className="space-y-3">
-            <h2 className="text-[28px] font-bold tracking-tight leading-[1.3] text-white max-w-[460px]">
-              Streamline your delivery operations with precision
+        <div className="relative max-w-[460px] space-y-10">
+          <div className="space-y-4">
+            <p className="text-xs font-semibold uppercase tracking-[0.08em] text-brand-peach">Commerce & courier control panel</p>
+            <h2 className="text-[32px] font-bold leading-[1.15] tracking-[-0.02em]">
+              Run every order, courier and taka from one calm place.
             </h2>
-            <p className="text-gray-400 text-[14px] leading-relaxed max-w-[420px]">
-              Manage orders, track Pathao consignments, monitor dispatch logs, and optimize fulfillment workflows seamlessly.
+            <p className="text-[15px] leading-relaxed text-white/70">
+              Built for the Shakherhat team — from the first POS sale to the final delivery and the monthly profit report.
             </p>
           </div>
+
+          <ul className="space-y-5">
+            {HIGHLIGHTS.map((h) => (
+              <li key={h.title} className="flex gap-4">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 text-brand-peach ring-1 ring-inset ring-white/10">
+                  <Icon name={h.icon} size={18} />
+                </span>
+                <div>
+                  <p className="text-sm font-semibold">{h.title}</p>
+                  <p className="mt-0.5 text-[13px] leading-relaxed text-white/60">{h.text}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
         </div>
 
-        {/* Footer Branding */}
-        <div className="w-full max-w-[480px] flex items-center justify-between text-xs text-gray-400 border-t border-white/10 pt-4">
-          <span>Courier Operations System</span>
-          <span>Shakherhat Enterprise</span>
-        </div>
+        <p className="relative text-xs text-white/50">© {new Date().getFullYear()} Shakherhat. All rights reserved.</p>
       </section>
 
-      {/* Right Panel - Login Form */}
-      <section className="flex-1 flex flex-col justify-center items-center p-6 md:p-12 relative bg-surface">
-        <div className="w-full max-w-[420px] flex flex-col items-center">
-          {/* Mobile Logo Header */}
-          <div className="lg:hidden flex items-center gap-3 mb-8">
-            <div className="w-12 h-12 bg-surface-container border border-outline-variant rounded-xl flex items-center justify-center shadow-md p-2">
-              <img src="/logo.png" alt="Logo" className="w-full h-full object-contain" />
-            </div>
-            <div className="text-left">
-              <h1 className="text-xl font-bold tracking-tight text-on-surface">LogisticsPro</h1>
-              <p className="text-xs text-on-surface-variant">System Management</p>
+      {/* ---------- Sign-in form ---------- */}
+      <section className="relative flex flex-1 flex-col items-center justify-center px-5 py-10 sm:px-8">
+        <div className="absolute right-4 top-4">
+          <Button
+            variant="ghost"
+            size="sm"
+            iconOnly
+            iconLeft={theme === 'dark' ? 'light_mode' : 'dark_mode'}
+            title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            onClick={toggleTheme}
+          />
+        </div>
+
+        <div className="w-full max-w-[400px]">
+          <div className="mb-8 flex items-center gap-3 lg:hidden">
+            <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-white ring-1 ring-outline-variant">
+              <img src="/logo.png" alt="" className="h-8 w-8 object-contain" />
+            </span>
+            <div className="leading-tight">
+              <p className="text-lg font-bold">Shakherhat</p>
+              <p className="text-xs text-on-surface-variant">Control Panel</p>
             </div>
           </div>
 
-          <div className="w-full bg-surface-container-lowest p-8 rounded-2xl shadow-xl border border-outline-variant space-y-6">
-            <header className="space-y-1 text-left">
-              <h3 className="text-2xl font-bold tracking-tight text-on-surface">Welcome back</h3>
-              <p className="text-sm text-on-surface-variant">Please enter your credentials to access your account</p>
-            </header>
+          <header className="mb-7">
+            <h1 className="text-2xl font-bold tracking-[-0.02em] text-on-surface">Welcome back</h1>
+            <p className="mt-1.5 text-sm text-on-surface-variant">Sign in with your admin account to continue.</p>
+          </header>
 
-            <form onSubmit={handleLogin} className="space-y-5">
-              {/* Email Field */}
-              <div className="space-y-2">
-                <label className="text-[13px] text-on-surface font-semibold" htmlFor="email">Email address</label>
-                <div className="relative flex items-center bg-surface border border-outline-variant rounded-[10px] overflow-hidden focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20 transition-all">
-                  <div className="flex items-center justify-center w-12 h-[46px]">
-                    <span className="material-symbols-outlined text-on-surface-variant opacity-70 text-[20px]">mail</span>
-                  </div>
-                  <div className="w-[1px] h-5 bg-outline-variant"></div>
-                  <input value={email} onChange={(e) => setEmail(e.target.value)} className="flex-1 h-[46px] px-4 bg-transparent text-[15px] text-on-surface focus:outline-none placeholder:text-on-surface-variant/50" id="email" type="email" placeholder="admin@shakherhat.com" required />
-                </div>
+          <form onSubmit={handleLogin} className="space-y-5" noValidate={false}>
+            <div>
+              <label className="ui-label" htmlFor="email">Email address</label>
+              <div className="relative">
+                <Icon name="mail" size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-on-surface-muted" />
+                <input
+                  id="email"
+                  type="email"
+                  autoComplete="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="admin@shakherhat.com"
+                  className="ui-input h-11 pl-10"
+                />
               </div>
+            </div>
 
-              {/* Password Field */}
-              <div className="space-y-2">
-                <label className="text-[13px] text-on-surface font-semibold" htmlFor="password">Password</label>
-                <div className="relative flex items-center bg-surface border border-outline-variant rounded-[10px] overflow-hidden focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20 transition-all">
-                  <div className="flex items-center justify-center w-12 h-[46px]">
-                    <span className="material-symbols-outlined text-on-surface-variant opacity-70 text-[20px]">lock</span>
-                  </div>
-                  <div className="w-[1px] h-5 bg-outline-variant"></div>
-                  <input value={password} onChange={(e) => setPassword(e.target.value)} className="flex-1 h-[46px] pl-4 pr-12 bg-transparent text-[15px] text-on-surface focus:outline-none placeholder:text-on-surface-variant/50" id="password" type={showPassword ? "text" : "password"} placeholder="••••••••" required />
-                  <Button 
-                    type="button" 
-                    variant="ghost" 
+            <div>
+              <label className="ui-label" htmlFor="password">Password</label>
+              <div className="relative">
+                <Icon name="lock" size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-on-surface-muted" />
+                <input
+                  id="password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Enter your password"
+                  className="ui-input h-11 pl-10 pr-11"
+                />
+                <span className="absolute right-1.5 top-1/2 -translate-y-1/2">
+                  <Button
+                    variant="ghost"
                     size="sm"
                     iconOnly
-                    onClick={() => setShowPassword(!showPassword)} 
-                    className="absolute right-1 top-1 text-on-surface-variant opacity-70"
+                    onClick={() => setShowPassword(!showPassword)}
+                    title={showPassword ? 'Hide password' : 'Show password'}
+                    aria-pressed={showPassword}
                     iconLeft={showPassword ? 'visibility_off' : 'visibility'}
                   />
-                </div>
+                </span>
               </div>
+            </div>
 
-              {/* Checkbox */}
-              <div className="flex items-center pt-1">
-                <input checked={rememberMe} onChange={(e) => setRememberMe(e.target.checked)} className="w-4 h-4 text-primary bg-surface border-outline-variant rounded focus:ring-2 focus:ring-primary/20 cursor-pointer" id="remember" type="checkbox" />
-                <label className="ml-3 text-[14px] text-on-surface-variant select-none cursor-pointer" htmlFor="remember">Remember this device</label>
-              </div>
+            <label className="flex w-fit items-center gap-2.5 text-sm text-on-surface-variant" htmlFor="remember">
+              <input id="remember" type="checkbox" checked={rememberMe} onChange={(e) => setRememberMe(e.target.checked)} />
+              Keep me signed in on this device
+            </label>
 
-              {/* Error State */}
-              {error && (
-                <div className="p-3 bg-error/10 text-error rounded-[10px] text-[13px] flex items-center gap-2 border border-error/30 font-semibold">
-                  <span className="material-symbols-outlined text-[18px]">error</span>
-                  {error}
-                </div>
-              )}
+            {error && <InlineAlert tone="error">{error}</InlineAlert>}
 
-              {/* Submit Button */}
-              <Button 
-                type="submit" 
-                variant="primary"
-                size="lg"
-                fullWidth
-                isLoading={loading}
-                loadingText="Authenticating..."
-                iconRight="arrow_forward"
-              >
-                Login to Dashboard
-              </Button>
-            </form>
-          </div>
+            <Button type="submit" variant="primary" size="lg" fullWidth isLoading={loading} loadingText="Signing in…" iconRight="arrow_forward">
+              Sign in
+            </Button>
+          </form>
 
-          {/* Footer */}
-          <footer className="mt-12 text-on-surface-variant opacity-70 text-[12px] font-medium tracking-wide">
-            © 2024 LogisticsPro v12.4
-          </footer>
+          <p className="mt-10 text-center text-xs text-on-surface-muted">
+            Protected area · Admin access only
+          </p>
         </div>
       </section>
     </div>
