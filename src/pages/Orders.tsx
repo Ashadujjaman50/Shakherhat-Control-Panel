@@ -186,7 +186,7 @@ export default function Orders() {
     }
 
     if (courierStatusFilter !== 'All Courier Statuses') {
-      const activeCourierStatus = (order.pathao_status || order.steadfast_status || '').toLowerCase();
+      const activeCourierStatus = (order.pathao_status || order.steadfast_status || '').replace(/_/g, ' ').toLowerCase();
       if (activeCourierStatus !== courierStatusFilter.toLowerCase()) match = false;
     }
 
@@ -758,6 +758,8 @@ export default function Orders() {
             <select id="f-cstatus" className="ui-input" value={courierStatusFilter} onChange={(e) => setCourierStatusFilter(e.target.value)}>
               <option>All Courier Statuses</option>
               <option>Pending</option>
+              <option>In Review</option>
+              <option>Delivered (Pending Approval)</option>
               <option>At Sorting</option>
               <option>Assigned for Delivery</option>
               <option>At Delivery Hub</option>

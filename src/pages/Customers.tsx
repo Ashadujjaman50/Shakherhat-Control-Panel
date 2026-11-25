@@ -30,7 +30,7 @@ export default function Customers() {
   const [showSmsModal, setShowSmsModal] = useState(false);
   const [campaignTitle, setCampaignTitle] = useState('Special Offer Campaign');
   const [smsText, setSmsText] = useState(
-    'প্রিয় {name}, শাখেরহাট থেকে আপনার জন্য বিশেষ অফার! আজই অর্ডার করুন আর পান আকর্ষণীয় ডিসকাউন্ট।'
+    'প্রিয় {name}, শখেরহাট থেকে আপনার জন্য বিশেষ অফার! আজই অর্ডার করুন আর পান আকর্ষণীয় ডিসকাউন্ট।'
   );
   const [sendingCampaign, setSendingCampaign] = useState(false);
   const { toast } = useFeedback();
@@ -113,7 +113,13 @@ export default function Customers() {
       if (!res.ok) throw new Error(data.error || 'Failed to queue SMS campaign');
       setShowSmsModal(false);
       loadDirectory(segment, search);
-      showToast(`SMS campaign (${data.campaign?.status}) saved for ${targetList.length} recipients!`);
+      const d = data.dispatch;
+      if (d && (d.sent_count > 0 || d.failed_count > 0)) {
+        const bal = d.remaining_balance !== null && d.remaining_balance !== undefined ? ` · Balance: ৳${d.remaining_balance}` : '';
+        showToast(`SMS campaign (${data.campaign?.status}): ${d.sent_count} sent, ${d.failed_count} failed · Cost: ৳${d.total_cost}${bal}`);
+      } else {
+        showToast(`SMS campaign (${data.campaign?.status}) saved for ${targetList.length} recipients!`);
+      }
     } catch (err: any) {
       showToast(`Error: ${err.message}`);
     } finally {
@@ -268,8 +274,8 @@ export default function Customers() {
           </>
         }
       >
-        <div className="grid grid-cols-1 gap-5 md:grid-cols-5">
-          <div className="space-y-4 md:col-span-3">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-5">
+          <div className="space-y-3 md:col-span-3">
             <Field label="Campaign title" htmlFor="sms-title">
               <input id="sms-title" type="text" value={campaignTitle} onChange={(e) => setCampaignTitle(e.target.value)} className="ui-input" />
             </Field>
@@ -287,12 +293,19 @@ export default function Customers() {
                 </span>
               }
             >
-              <textarea id="sms-text" rows={6} lang="bn" value={smsText} onChange={(e) => setSmsText(e.target.value)} className="ui-input font-bangla" />
+              <textarea
+                id="sms-text"
+                rows={3}
+                lang="bn"
+                value={smsText}
+                onChange={(e) => setSmsText(e.target.value)}
+                className="ui-input font-bangla min-h-[86px] max-h-[180px]"
+              />
             </Field>
           </div>
-          <div className="md:col-span-2">
+          <div className="flex flex-col md:col-span-2">
             <p className="ui-label">Preview</p>
-            <div className="rounded-2xl bg-surface-container-low p-4">
+            <div className="flex-1 rounded-2xl bg-surface-container-low p-3.5">
               <div className="mb-2 flex items-center gap-2 text-xs text-on-surface-variant">
                 <Icon name="sms" size={14} />
                 To {targetList[0]?.name || 'Customer'}

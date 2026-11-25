@@ -5,6 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
 import { getCurrentDateTime, mergeDeliveryHistory, parseShippingJson } from '../utils/orderParsers.js';
+import { getSteadfastCredentials } from '../utils/steadfastConfig.js';
 
 const router = express.Router();
 
@@ -119,18 +120,13 @@ async function createPathaoOrderBackend(order: any) {
   return data.data;
 }
 
-// Helper to get Steadfast credentials from SQLite
+// Helper to get Steadfast credentials from .env (with SQLite fallback)
 function getSteadfastConfig() {
-  const db = getDb();
-  const cfg = db.prepare("SELECT * FROM courier_configs WHERE provider = 'steadfast'").get() as any;
-  if (!cfg?.api_key || !cfg?.secret_key) {
-    throw new Error('Missing Steadfast API Key or Secret Key in Settings.');
+  const { apiKey, secretKey, baseUrl } = getSteadfastCredentials();
+  if (!apiKey || !secretKey) {
+    throw new Error('Missing STEADFAST_API_KEY or STEADFAST_SECRET_KEY in .env.');
   }
-  return {
-    apiKey: cfg.api_key as string,
-    secretKey: cfg.secret_key as string,
-    baseUrl: String(cfg.base_url || 'https://portal.packzy.com/api/v1').replace(/\/+$/, ''),
-  };
+  return { apiKey, secretKey, baseUrl };
 }
 
 function sanitizeSteadfastText(value: string, maxLen: number): string {
@@ -141,23 +137,27 @@ function sanitizeSteadfastText(value: string, maxLen: number): string {
     .slice(0, maxLen);
 }
 
-function mapSteadfastStatus(rawStatus: string): { delivery_status: string; steadfast_status: string } {
+function mapSteadfastStatus(rawStatus: string): {
+  delivery_status: string;
+  steadfast_status: string;
+  payment_status?: 'paid';
+} {
   const s = String(rawStatus || '').trim().toLowerCase();
+  const norm = s.replace(/[\s_]+/g, ' ');
   if (s === 'delivered') {
-    return { delivery_status: 'delivered', steadfast_status: 'Delivered' };
+    return { delivery_status: 'delivered', steadfast_status: 'Delivered', payment_status: 'paid' };
+  }
+  if (s === 'delivered_approval_pending' || s === 'delivered (pending approval)') {
+    return { delivery_status: 'delivered', steadfast_status: 'Delivered (Pending Approval)' };
   }
   if (s === 'partial_delivered') {
     return { delivery_status: 'delivered', steadfast_status: 'Partial Delivered' };
   }
+  if (s === 'partial_delivered_approval_pending') {
+    return { delivery_status: 'delivered', steadfast_status: 'Partial Delivered (Pending Approval)' };
+  }
   if (s === 'cancelled') {
     return { delivery_status: 'cancelled', steadfast_status: 'Cancelled' };
-  }
-  // Per Steadfast API Guide: _approval_pending is rider's word only — do not mark final delivered/cancelled yet
-  if (s === 'delivered_approval_pending') {
-    return { delivery_status: 'on_the_way', steadfast_status: 'Delivered (Pending Approval)' };
-  }
-  if (s === 'partial_delivered_approval_pending') {
-    return { delivery_status: 'on_the_way', steadfast_status: 'Partial Delivered (Pending Approval)' };
   }
   if (s === 'cancelled_approval_pending') {
     return { delivery_status: 'on_the_way', steadfast_status: 'Cancelled (Pending Approval)' };
@@ -168,17 +168,14 @@ function mapSteadfastStatus(rawStatus: string): { delivery_status: string; stead
   if (s === 'hold') {
     return { delivery_status: 'on_the_way', steadfast_status: 'On Hold' };
   }
-  if (s === 'in_review') {
+  if (norm === 'in review') {
     return { delivery_status: 'confirmed', steadfast_status: 'In Review' };
   }
   if (s === 'pending') {
-    return { delivery_status: 'confirmed', steadfast_status: 'Pending' };
+    return { delivery_status: 'on_the_way', steadfast_status: 'Pending' };
   }
-  if (s.startsWith('cancelled_return_')) {
+  if (norm.startsWith('cancelled return') || norm.startsWith('partial delivered return')) {
     return { delivery_status: 'cancelled', steadfast_status: rawStatus };
-  }
-  if (s.startsWith('partial_delivered_return_')) {
-    return { delivery_status: 'delivered', steadfast_status: rawStatus };
   }
   if (s === 'exceptional') {
     return { delivery_status: 'on_the_way', steadfast_status: 'Exceptional' };
@@ -949,11 +946,25 @@ router.post('/:id/sync-steadfast', async (req, res) => {
       delivery_status: mapped.delivery_status,
       delivery_status_update_datetime: newDatesJson,
     };
+    if (mapped.payment_status === 'paid') {
+      updates.payment_status = 'paid';
+    }
     if (mapped.delivery_status === 'delivered' && (!order.delivered_date || order.delivered_date === 'null')) {
       updates.delivered_date = now;
     }
 
     await updateDatabase(connection, order.id, updates);
+    if (mapped.payment_status === 'paid') {
+      await connection.query(
+        "UPDATE `order_details` SET `delivery_status` = ?, `payment_status` = 'paid', `updated_at` = ? WHERE `order_id` = ?",
+        [mapped.delivery_status, now, order.id]
+      );
+    } else {
+      await connection.query(
+        'UPDATE `order_details` SET `delivery_status` = ?, `updated_at` = ? WHERE `order_id` = ?',
+        [mapped.delivery_status, now, order.id]
+      );
+    }
     await connection.commit();
 
     const verifiedOrder = await verifyDatabase(connection, order.id);

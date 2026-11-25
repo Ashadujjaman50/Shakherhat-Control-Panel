@@ -33,13 +33,17 @@ export default function Settings() {
   const [storeId, setStoreId] = useState('');
   const [logs, setLogs] = useState<any[]>([]);
 
-  // Steadfast & Operational Defaults UI State
+  // Steadfast, SMS & Operational Defaults UI State
+  const [steadfastBaseUrl, setSteadfastBaseUrl] = useState('https://portal.packzy.com/api/v1');
   const [steadfastApiKey, setSteadfastApiKey] = useState('');
   const [steadfastSecretKey, setSteadfastSecretKey] = useState('');
   const [defaultPackagingCost, setDefaultPackagingCost] = useState('15');
   const [smsGatewayUrl, setSmsGatewayUrl] = useState('');
+  const [smsApiKey, setSmsApiKey] = useState('');
   const [smsSenderId, setSmsSenderId] = useState('');
   const [isSavingSteadfast, setIsSavingSteadfast] = useState(false);
+  const [isSavingSms, setIsSavingSms] = useState(false);
+  const [isSavingDefaults, setIsSavingDefaults] = useState(false);
   const [isTestingSteadfast, setIsTestingSteadfast] = useState(false);
 
   // Local state for Light and Dark theme customization
@@ -159,10 +163,12 @@ export default function Settings() {
       .then(res => res.json())
       .then(data => {
         if (data.success) {
+          setSteadfastBaseUrl(data.steadfast?.base_url || 'https://portal.packzy.com/api/v1');
           setSteadfastApiKey(data.steadfast?.api_key || '');
           setSteadfastSecretKey(data.steadfast?.has_secret ? '********' : '');
           setDefaultPackagingCost(String(data.defaults?.default_packaging_cost ?? 15));
-          setSmsGatewayUrl(data.defaults?.sms_gateway_url || '');
+          setSmsGatewayUrl(data.defaults?.sms_gateway_url || 'https://api.shakherhat.com');
+          setSmsApiKey(data.defaults?.has_sms_api_key ? '********' : '');
           setSmsSenderId(data.defaults?.sms_sender_id || '');
         }
       })
@@ -171,30 +177,49 @@ export default function Settings() {
     fetchLogs();
   }, []);
 
-  const handleSaveSteadfastDefaults = async () => {
-    setIsSavingSteadfast(true);
+  const saveConfigSection = async (
+    payload: Record<string, any>,
+    setLoadingFlag: (v: boolean) => void,
+    successMessage: string
+  ) => {
+    setLoadingFlag(true);
     try {
       const res = await fetch('/api/settings/steadfast', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          api_key: steadfastApiKey,
-          secret_key: steadfastSecretKey,
-          default_packaging_cost: Number(defaultPackagingCost) || 15,
-          sms_gateway_url: smsGatewayUrl,
-          sms_sender_id: smsSenderId,
-        }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to save');
-      showToast('Steadfast & operational defaults saved.');
+      showToast(successMessage);
       fetchLogs();
     } catch (e: any) {
       showToast('Error: ' + e.message);
     } finally {
-      setIsSavingSteadfast(false);
+      setLoadingFlag(false);
     }
   };
+
+  const handleSaveSteadfast = () =>
+    saveConfigSection(
+      { base_url: steadfastBaseUrl, api_key: steadfastApiKey, secret_key: steadfastSecretKey },
+      setIsSavingSteadfast,
+      'Steadfast API credentials saved to .env.'
+    );
+
+  const handleSaveSms = () =>
+    saveConfigSection(
+      { sms_gateway_url: smsGatewayUrl, sms_api_key: smsApiKey, sms_sender_id: smsSenderId },
+      setIsSavingSms,
+      'SMS Gateway API credentials saved to .env.'
+    );
+
+  const handleSaveDefaults = () =>
+    saveConfigSection(
+      { default_packaging_cost: Number(defaultPackagingCost) || 15 },
+      setIsSavingDefaults,
+      'Operational packaging defaults saved.'
+    );
 
   const handleTestSteadfast = async () => {
     setIsTestingSteadfast(true);
@@ -336,84 +361,185 @@ export default function Settings() {
 
       {/* ---------------- Integrations ---------------- */}
       {section === 'integrations' && (
-        <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
-          <Card>
-            <CardHeader
-              icon="local_shipping"
-              title="Pathao"
-              description="Courier API credentials"
-              actions={
-                <div className="flex items-center gap-2.5 text-[13px]">
-                  <span className={cx(!isSandbox ? 'font-semibold text-on-surface' : 'text-on-surface-variant')}>Production</span>
-                  <Switch checked={isSandbox} onChange={() => handleSandboxToggle()} label="Use Pathao sandbox" />
-                  <span className={cx(isSandbox ? 'font-semibold text-on-surface' : 'text-on-surface-variant')}>Sandbox</span>
-                </div>
-              }
-            />
-            <div className="space-y-5 p-5">
-              {isSandbox && <InlineAlert tone="warning">Sandbox mode — bookings will not reach real riders.</InlineAlert>}
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                {credentialInput('p-client', 'Client ID', clientId, setClientId, { placeholder: 'P_2938481', mono: true })}
-                {credentialInput('p-secret', 'Secret key', secretKey, setSecretKey, {
-                  type: 'password',
-                  placeholder: '••••••••',
-                  mono: true,
-                  autoComplete: 'new-password',
-                  onFocus: () => {
-                    if (secretKey === '********') setSecretKey('');
-                  },
-                })}
-                {credentialInput('p-user', 'Username', username, setUsername, { placeholder: 'admin_pathao_hq' })}
-                {credentialInput('p-pass', 'Password', password, setPassword, {
-                  type: 'password',
-                  placeholder: '••••••••',
-                  autoComplete: 'new-password',
-                  onFocus: () => {
-                    if (password === '********') setPassword('');
-                  },
-                })}
-                {credentialInput('p-store', 'Store ID', storeId, setStoreId, { placeholder: 'e.g. Dhaka_Central_01', className: 'md:col-span-2' })}
+        <div className="space-y-8">
+          {/* Category 1: Courier APIs */}
+          <section className="space-y-4">
+            <div className="flex items-center justify-between border-b border-outline-variant pb-2">
+              <div>
+                <h2 className="text-base font-bold text-on-surface">Courier APIs</h2>
+                <p className="text-xs text-on-surface-variant">Configure Pathao and Steadfast delivery credentials independently.</p>
               </div>
-              <div className="flex flex-col-reverse gap-2 border-t border-outline-variant pt-4 sm:flex-row sm:justify-between">
-                <Button variant="outline" iconLeft="api" onClick={handleTestAPI} isLoading={isTesting} loadingText="Testing…">
-                  Test connection
-                </Button>
-                <Button variant="primary" iconLeft="save" onClick={handleSaveCredentials} isLoading={isSaving} loadingText="Saving…">
-                  Save credentials
-                </Button>
-              </div>
+              <Badge tone="primary">2 Couriers</Badge>
             </div>
-          </Card>
 
-          <Card>
-            <CardHeader icon="delivery_dining" title="Steadfast & defaults" description="Courier keys, packaging cost and SMS gateway" />
-            <div className="space-y-5 p-5">
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                {credentialInput('s-key', 'Steadfast API key', steadfastApiKey, setSteadfastApiKey, { placeholder: 'Api-Key', mono: true })}
-                {credentialInput('s-secret', 'Steadfast secret key', steadfastSecretKey, setSteadfastSecretKey, {
-                  type: 'password',
-                  placeholder: 'Secret-Key',
-                  mono: true,
-                  autoComplete: 'new-password',
-                })}
-                <MoneyField id="s-pack" label="Default packaging cost / order" value={defaultPackagingCost} onChange={setDefaultPackagingCost} />
-                {credentialInput('s-sender', 'SMS sender ID / masking', smsSenderId, setSmsSenderId, { placeholder: 'e.g. SHAKHERHAT' })}
-                {credentialInput('s-gw', 'Bulk SMS gateway endpoint', smsGatewayUrl, setSmsGatewayUrl, {
-                  placeholder: 'https://sms-gateway.example.com/api/send',
-                  mono: true,
-                  className: 'md:col-span-2',
-                })}
-              </div>
-              <div className="flex flex-col-reverse gap-2 border-t border-outline-variant pt-4 sm:flex-row sm:justify-between">
-                <Button variant="outline" iconLeft="api" isLoading={isTestingSteadfast} loadingText="Testing…" onClick={handleTestSteadfast}>
-                  Test Steadfast
-                </Button>
-                <Button variant="primary" iconLeft="save" isLoading={isSavingSteadfast} loadingText="Saving…" onClick={handleSaveSteadfastDefaults}>
-                  Save defaults
-                </Button>
-              </div>
+            <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+              <Card>
+                <CardHeader
+                  icon="local_shipping"
+                  title="Pathao Courier API"
+                  description="Stored in .env (Production / Sandbox)"
+                  actions={
+                    <div className="flex items-center gap-2.5 text-[13px]">
+                      <span className={cx(!isSandbox ? 'font-semibold text-on-surface' : 'text-on-surface-variant')}>Production</span>
+                      <Switch checked={isSandbox} onChange={() => handleSandboxToggle()} label="Use Pathao sandbox" />
+                      <span className={cx(isSandbox ? 'font-semibold text-on-surface' : 'text-on-surface-variant')}>Sandbox</span>
+                    </div>
+                  }
+                />
+                <div className="space-y-5 p-5">
+                  {isSandbox && <InlineAlert tone="warning">Sandbox mode — bookings will not reach real riders.</InlineAlert>}
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                    {credentialInput('p-client', 'Client ID', clientId, setClientId, { placeholder: 'P_2938481', mono: true })}
+                    {credentialInput('p-secret', 'Secret key', secretKey, setSecretKey, {
+                      type: 'password',
+                      placeholder: '••••••••',
+                      mono: true,
+                      autoComplete: 'new-password',
+                      onFocus: () => {
+                        if (secretKey === '********') setSecretKey('');
+                      },
+                    })}
+                    {credentialInput('p-user', 'Username', username, setUsername, { placeholder: 'admin_pathao_hq' })}
+                    {credentialInput('p-pass', 'Password', password, setPassword, {
+                      type: 'password',
+                      placeholder: '••••••••',
+                      autoComplete: 'new-password',
+                      onFocus: () => {
+                        if (password === '********') setPassword('');
+                      },
+                    })}
+                    {credentialInput('p-store', 'Store ID', storeId, setStoreId, { placeholder: 'e.g. Dhaka_Central_01', className: 'md:col-span-2' })}
+                  </div>
+                  <div className="flex flex-col-reverse gap-2 border-t border-outline-variant pt-4 sm:flex-row sm:justify-between">
+                    <Button variant="outline" iconLeft="api" onClick={handleTestAPI} isLoading={isTesting} loadingText="Testing…">
+                      Test Pathao
+                    </Button>
+                    <Button variant="primary" iconLeft="save" onClick={handleSaveCredentials} isLoading={isSaving} loadingText="Saving…">
+                      Save Pathao API
+                    </Button>
+                  </div>
+                </div>
+              </Card>
+
+              <Card>
+                <CardHeader
+                  icon="delivery_dining"
+                  title="Steadfast Courier API"
+                  description="Stored in .env (Packzy Portal v1)"
+                />
+                <div className="space-y-5 p-5">
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                    {credentialInput('s-url', 'Base URL', steadfastBaseUrl, setSteadfastBaseUrl, {
+                      placeholder: 'https://portal.packzy.com/api/v1',
+                      mono: true,
+                      className: 'md:col-span-2',
+                    })}
+                    {credentialInput('s-key', 'API key', steadfastApiKey, setSteadfastApiKey, {
+                      placeholder: 'Api-Key',
+                      mono: true,
+                      className: 'md:col-span-2',
+                    })}
+                    {credentialInput('s-secret', 'Secret key', steadfastSecretKey, setSteadfastSecretKey, {
+                      type: 'password',
+                      placeholder: 'Secret-Key',
+                      mono: true,
+                      autoComplete: 'new-password',
+                      className: 'md:col-span-2',
+                      onFocus: () => {
+                        if (steadfastSecretKey === '********') setSteadfastSecretKey('');
+                      },
+                    })}
+                  </div>
+                  <div className="flex flex-col-reverse gap-2 border-t border-outline-variant pt-4 sm:flex-row sm:justify-between">
+                    <Button variant="outline" iconLeft="api" isLoading={isTestingSteadfast} loadingText="Testing…" onClick={handleTestSteadfast}>
+                      Test Steadfast
+                    </Button>
+                    <Button variant="primary" iconLeft="save" isLoading={isSavingSteadfast} loadingText="Saving…" onClick={handleSaveSteadfast}>
+                      Save Steadfast API
+                    </Button>
+                  </div>
+                </div>
+              </Card>
             </div>
-          </Card>
+          </section>
+
+          {/* Category 2: Messaging & SMS API + Operational Defaults */}
+          <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+            <section className="space-y-4">
+              <div className="flex items-center justify-between border-b border-outline-variant pb-2">
+                <div>
+                  <h2 className="text-base font-bold text-on-surface">SMS Gateway API</h2>
+                  <p className="text-xs text-on-surface-variant">Used by Customers & SMS campaigns (`/sms/sendSms`).</p>
+                </div>
+                <Badge tone="info">SMS</Badge>
+              </div>
+
+              <Card>
+                <CardHeader
+                  icon="sms"
+                  title="Shakherhat SMS Gateway"
+                  description="Stored in .env (`SMS_GATEWAY_URL`, `SMS_API_KEY`)"
+                />
+                <div className="space-y-5 p-5">
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                    {credentialInput('s-gw', 'SMS gateway base URL', smsGatewayUrl, setSmsGatewayUrl, {
+                      placeholder: 'https://api.shakherhat.com',
+                      mono: true,
+                      className: 'md:col-span-2',
+                    })}
+                    {credentialInput('s-sms-key', 'API key (X-API-KEY)', smsApiKey, setSmsApiKey, {
+                      type: 'password',
+                      placeholder: 'sk_live_...',
+                      mono: true,
+                      autoComplete: 'new-password',
+                      onFocus: () => {
+                        if (smsApiKey === '********') setSmsApiKey('');
+                      },
+                    })}
+                    {credentialInput('s-sender', 'Sender ID / masking', smsSenderId, setSmsSenderId, {
+                      placeholder: 'e.g. SHAKHERHAT',
+                    })}
+                  </div>
+                  <div className="flex justify-end border-t border-outline-variant pt-4">
+                    <Button variant="primary" iconLeft="save" isLoading={isSavingSms} loadingText="Saving…" onClick={handleSaveSms}>
+                      Save SMS API
+                    </Button>
+                  </div>
+                </div>
+              </Card>
+            </section>
+
+            <section className="space-y-4">
+              <div className="flex items-center justify-between border-b border-outline-variant pb-2">
+                <div>
+                  <h2 className="text-base font-bold text-on-surface">Operational Defaults</h2>
+                  <p className="text-xs text-on-surface-variant">Accounting & per-order cost defaults stored in SQLite.</p>
+                </div>
+                <Badge tone="neutral">Accounting</Badge>
+              </div>
+
+              <Card>
+                <CardHeader
+                  icon="inventory_2"
+                  title="Packaging & Order Costs"
+                  description="Applied automatically in Accounts & P&L calculations"
+                />
+                <div className="space-y-5 p-5">
+                  <MoneyField
+                    id="s-pack"
+                    label="Default packaging cost per order"
+                    value={defaultPackagingCost}
+                    onChange={setDefaultPackagingCost}
+                  />
+                  <div className="flex justify-end border-t border-outline-variant pt-4">
+                    <Button variant="primary" iconLeft="save" isLoading={isSavingDefaults} loadingText="Saving…" onClick={handleSaveDefaults}>
+                      Save defaults
+                    </Button>
+                  </div>
+                </div>
+              </Card>
+            </section>
+          </div>
         </div>
       )}
 

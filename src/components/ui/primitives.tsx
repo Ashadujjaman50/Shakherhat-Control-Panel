@@ -664,7 +664,10 @@ export function Modal({
         {headerExtra}
         <div className={cx('custom-scrollbar flex-1 overflow-y-auto px-5 pb-5 sm:px-6', bodyClassName)}>{children}</div>
         {footer && (
-          <div className="safe-bottom flex flex-col-reverse gap-2 border-t border-outline-variant bg-surface-container-low px-5 py-3.5 sm:flex-row sm:items-center sm:justify-end sm:px-6">
+          <div
+            className="flex flex-col-reverse gap-2 border-t border-outline-variant bg-surface-container-low px-5 py-4 sm:flex-row sm:items-center sm:justify-end sm:px-6"
+            style={{ paddingBottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))' }}
+          >
             {footer}
           </div>
         )}

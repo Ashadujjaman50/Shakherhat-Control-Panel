@@ -3,6 +3,7 @@ import { getDb } from '../sqlite.js';
 import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
+import { getSmsGatewayCredentials, getSteadfastCredentials } from '../utils/steadfastConfig.js';
 
 const router = express.Router();
 
@@ -385,24 +386,25 @@ router.post('/theme/reset', async (req, res) => {
   }
 });
 
-// Steadfast & Operational Defaults stored exclusively in SQLite
+// Steadfast & SMS credentials stored in .env; operational defaults stored in SQLite
 router.get('/steadfast', (req, res) => {
   try {
+    const sf = getSteadfastCredentials();
+    const sms = getSmsGatewayCredentials();
     const db = getDb();
-    const sf = db.prepare("SELECT * FROM courier_configs WHERE provider = 'steadfast'").get() as any;
     const def = db.prepare("SELECT * FROM courier_configs WHERE provider = 'defaults'").get() as any;
     res.json({
       success: true,
       steadfast: {
-        api_key: sf?.api_key || '',
-        has_secret: Boolean(sf?.secret_key),
-        base_url: sf?.base_url || 'https://portal.packzy.com/api/v1',
+        api_key: sf.apiKey,
+        has_secret: Boolean(sf.secretKey),
+        base_url: sf.baseUrl,
       },
       defaults: {
         default_packaging_cost: def?.default_packaging_cost ?? 15,
-        sms_gateway_url: def?.base_url || '',
-        sms_sender_id: def?.sender_id || '',
-        has_sms_api_key: Boolean(def?.api_key),
+        sms_gateway_url: sms.baseUrl,
+        sms_sender_id: sms.senderId,
+        has_sms_api_key: Boolean(sms.apiKey),
       },
     });
   } catch (err: any) {
@@ -422,41 +424,47 @@ router.post('/steadfast', async (req, res) => {
       sms_api_key,
     } = req.body;
     const db = getDb();
+    const currentSf = getSteadfastCredentials();
+    const currentSms = getSmsGatewayCredentials();
 
-    const existingSf = db.prepare("SELECT * FROM courier_configs WHERE provider = 'steadfast'").get() as any;
-    const nextSecret = secret_key && secret_key !== '********' ? secret_key : (existingSf?.secret_key || '');
-
-    db.prepare(`
-      INSERT INTO courier_configs (provider, api_key, secret_key, base_url, updated_at)
-      VALUES ('steadfast', ?, ?, ?, CURRENT_TIMESTAMP)
-      ON CONFLICT(provider) DO UPDATE SET
-        api_key = excluded.api_key,
-        secret_key = excluded.secret_key,
-        base_url = excluded.base_url,
-        updated_at = CURRENT_TIMESTAMP
-    `).run(api_key ?? existingSf?.api_key ?? '', nextSecret, base_url || 'https://portal.packzy.com/api/v1');
+    const envUpdates: Record<string, string> = {
+      STEADFAST_BASE_URL: base_url || currentSf.baseUrl || 'https://portal.packzy.com/api/v1',
+      STEADFAST_API_KEY: api_key !== undefined ? String(api_key) : currentSf.apiKey,
+      SMS_GATEWAY_URL: sms_gateway_url !== undefined && sms_gateway_url !== ''
+        ? String(sms_gateway_url)
+        : (currentSms.baseUrl || 'https://api.shakherhat.com'),
+    };
+    if (secret_key && secret_key !== '********') {
+      envUpdates.STEADFAST_SECRET_KEY = String(secret_key);
+    } else if (currentSf.secretKey) {
+      envUpdates.STEADFAST_SECRET_KEY = currentSf.secretKey;
+    }
+    if (sms_api_key && sms_api_key !== '********') {
+      envUpdates.SMS_API_KEY = String(sms_api_key);
+    } else if (currentSms.apiKey) {
+      envUpdates.SMS_API_KEY = currentSms.apiKey;
+    }
+    updateEnvFile(envUpdates);
 
     const existingDef = db.prepare("SELECT * FROM courier_configs WHERE provider = 'defaults'").get() as any;
-    const nextSmsKey = sms_api_key && sms_api_key !== '********' ? sms_api_key : (existingDef?.api_key || '');
 
     db.prepare(`
       INSERT INTO courier_configs (provider, api_key, base_url, default_packaging_cost, sender_id, updated_at)
-      VALUES ('defaults', ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      VALUES ('defaults', '', ?, ?, ?, CURRENT_TIMESTAMP)
       ON CONFLICT(provider) DO UPDATE SET
-        api_key = excluded.api_key,
+        api_key = '',
         base_url = excluded.base_url,
         default_packaging_cost = excluded.default_packaging_cost,
         sender_id = excluded.sender_id,
         updated_at = CURRENT_TIMESTAMP
     `).run(
-      nextSmsKey,
-      sms_gateway_url ?? existingDef?.base_url ?? '',
+      envUpdates.SMS_GATEWAY_URL,
       default_packaging_cost !== undefined ? Number(default_packaging_cost) : (existingDef?.default_packaging_cost ?? 15),
       sms_sender_id ?? existingDef?.sender_id ?? ''
     );
 
-    await logPathaoAction('SAVE_STEADFAST_DEFAULTS', 'SUCCESS', 'Updated Steadfast & operational defaults in SQLite.');
-    res.json({ success: true, message: 'Steadfast & operational defaults saved to SQLite.' });
+    await logPathaoAction('SAVE_STEADFAST_DEFAULTS', 'SUCCESS', 'Saved Steadfast & SMS keys to .env and defaults to SQLite.');
+    res.json({ success: true, message: 'Steadfast & SMS credentials saved to .env and defaults saved to SQLite.' });
   } catch (err: any) {
     await logPathaoAction('SAVE_STEADFAST_DEFAULTS', 'ERROR', err.message);
     res.status(500).json({ error: err.message });
@@ -465,18 +473,16 @@ router.post('/steadfast', async (req, res) => {
 
 router.post('/test-steadfast', async (req, res) => {
   try {
-    const db = getDb();
-    const sf = db.prepare("SELECT * FROM courier_configs WHERE provider = 'steadfast'").get() as any;
-    if (!sf?.api_key || !sf?.secret_key) {
-      throw new Error('Missing Steadfast API Key or Secret Key. Please save them first.');
+    const sf = getSteadfastCredentials();
+    if (!sf.apiKey || !sf.secretKey) {
+      throw new Error('Missing Steadfast API Key or Secret Key in .env. Please save them first.');
     }
 
-    const baseUrl = (sf.base_url || 'https://portal.packzy.com/api/v1').replace(/\/+$/, '');
-    const response = await fetch(`${baseUrl}/get_balance`, {
+    const response = await fetch(`${sf.baseUrl}/get_balance`, {
       method: 'GET',
       headers: {
-        'Api-Key': sf.api_key,
-        'Secret-Key': sf.secret_key,
+        'Api-Key': sf.apiKey,
+        'Secret-Key': sf.secretKey,
         'Content-Type': 'application/json',
       },
     });
