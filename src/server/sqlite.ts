@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import path from 'path';
 
-const dbPath = path.resolve(process.cwd(), 'pathao_logs.sqlite');
+const dbPath = path.resolve(process.cwd(), 'management_logs.sqlite');
 
 let dbInstance: any = null;
 
@@ -35,6 +35,7 @@ export function initSqliteDb() {
         action TEXT NOT NULL,
         status TEXT NOT NULL,
         details TEXT,
+        is_read INTEGER DEFAULT 0,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
       );
 
@@ -167,6 +168,24 @@ export function initSqliteDb() {
         status TEXT DEFAULT 'queued',
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
       );
+
+      CREATE TABLE IF NOT EXISTS print_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        thermal_width_inch REAL NOT NULL DEFAULT 3.15,
+        business_name TEXT DEFAULT '',
+        address TEXT DEFAULT 'Ashuganj, Brahmanbaria',
+        phone TEXT DEFAULT '01318140147',
+        email TEXT DEFAULT 'shakherhat2024@gmail.com',
+        footer_note TEXT DEFAULT 'Thank you for shopping with Shakherhat!',
+        logo_data_url TEXT DEFAULT '',
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+
+      INSERT OR IGNORE INTO print_settings (
+        id, thermal_width_inch, business_name, address, phone, email, footer_note, logo_data_url
+      ) VALUES (
+        1, 3.15, '', 'Ashuganj, Brahmanbaria', '01318140147', 'shakherhat2024@gmail.com', 'Thank you for shopping with Shakherhat!', ''
+      );
     `);
 
     const allThemeCols = [
@@ -181,6 +200,12 @@ export function initSqliteDb() {
       } catch {
         // Column already exists
       }
+    }
+
+    try {
+      db.exec(`ALTER TABLE pathao_api_logs ADD COLUMN is_read INTEGER DEFAULT 0`);
+    } catch {
+      // Column already exists
     }
 
     const count = db.prepare('SELECT COUNT(*) as count FROM pathao_credentials').get();
@@ -226,10 +251,27 @@ export function initSqliteDb() {
           background_color, surface_color, card_border_color, sidebar_border_color, header_border_color,
           text_color, success_color, warning_color, danger_color, info_color
         ) VALUES (
-          'dark', '#7C49AE', '#FF6B0B', '#1B1820', '#17141C',
-          '#17141C', '#211D27', '#39313F', '#39313F', '#39313F',
-          '#F7F4FA', '#4ADE80', '#FBBF24', '#F87171', '#60A5FA'
+          'dark', '#7C49AE', '#FF6B0B', '#1E293B', '#1E293B',
+          '#0F172A', '#1E293B', '#334155', '#334155', '#334155',
+          '#F8FAFC', '#34D399', '#F59E0B', '#F87171', '#60A5FA'
         )
+      `).run();
+    } else {
+      // Upgrade untouched legacy plum dark theme row to the Slate dark palette
+      db.prepare(`
+        UPDATE theme_settings SET
+          sidebar_color = '#1E293B',
+          header_color = '#1E293B',
+          background_color = '#0F172A',
+          surface_color = '#1E293B',
+          card_border_color = '#334155',
+          sidebar_border_color = '#334155',
+          header_border_color = '#334155',
+          text_color = '#F8FAFC',
+          success_color = '#34D399',
+          warning_color = '#F59E0B',
+          updated_at = CURRENT_TIMESTAMP
+        WHERE theme_mode = 'dark' AND background_color = '#17141C' AND surface_color = '#211D27'
       `).run();
     }
 

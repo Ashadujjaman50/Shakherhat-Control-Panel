@@ -81,7 +81,7 @@ This creates:
 - MySQL (`shakherhat_shop`):
   - Requires existing tables: `orders`, `order_details`, `users`, `uploads`.
   - Automatically queries `uploads` table using `users.avatar_original` to serve user avatars (`https://shakherhat.com/public/{file_name}`).
-- SQLite (`pathao_logs.sqlite`):
+- SQLite (`management_logs.sqlite`):
   - Automatically initialized on server launch.
   - Contains tables: `pathao_api_logs`, `pathao_credentials`, `app_settings`, `theme_settings`, `sessions`.
   - Automatically migrates theme color columns and seeds default settings.
@@ -90,13 +90,13 @@ This creates:
 7. STORAGE & PERMISSIONS SETUP
 --------------------------------------------------------------------------------
 Ensure SQLite database file and application directory are writable by web process:
-  touch pathao_logs.sqlite
-  chmod 664 pathao_logs.sqlite
+  touch management_logs.sqlite
+  chmod 664 management_logs.sqlite
 
 Set appropriate ownership on server folder:
   sudo chown -R www-data:www-data /var/www/LogisticsPro-COMS
   chmod -R 755 /var/www/LogisticsPro-COMS
-  chmod -R 775 /var/www/LogisticsPro-COMS/pathao_logs.sqlite
+  chmod -R 775 /var/www/LogisticsPro-COMS/management_logs.sqlite
 
 --------------------------------------------------------------------------------
 8. CACHE & CLEAN COMMANDS
@@ -189,7 +189,7 @@ server {
 1. MySQL Database Backup:
    mysqldump -u root -p shakherhat_shop > /backups/shakherhat_shop_$(date +%F).sql
 2. SQLite Settings & Logs Backup:
-   cp pathao_logs.sqlite /backups/pathao_logs_$(date +%F).sqlite
+   cp management_logs.sqlite /backups/management_logs_$(date +%F).sqlite
 3. Environment Configuration Backup:
    cp .env /backups/.env.production.bak
 

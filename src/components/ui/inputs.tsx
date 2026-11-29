@@ -40,7 +40,20 @@ export function MoneyField({
 }
 
 /** Compact − qty + stepper. */
-export function QtyStepper({ value, onDec, onInc, label }: { value: number; onDec: () => void; onInc: () => void; label: string }) {
+export function QtyStepper({
+  value,
+  onDec,
+  onInc,
+  label,
+  max,
+}: {
+  value: number;
+  onDec: () => void;
+  onInc: () => void;
+  label: string;
+  max?: number;
+}) {
+  const atMax = max !== undefined && value >= max;
   return (
     <div className="inline-flex h-8 shrink-0 items-center overflow-hidden rounded-md border border-outline bg-surface">
       <button
@@ -55,8 +68,9 @@ export function QtyStepper({ value, onDec, onInc, label }: { value: number; onDe
       <button
         type="button"
         onClick={onInc}
+        disabled={atMax}
         aria-label={`Increase quantity of ${label}`}
-        className="flex h-full w-8 items-center justify-center text-on-surface-variant transition-colors hover:bg-surface-container hover:text-on-surface"
+        className="flex h-full w-8 items-center justify-center text-on-surface-variant transition-colors hover:bg-surface-container hover:text-on-surface disabled:opacity-40"
       >
         <Icon name="add" size={14} />
       </button>

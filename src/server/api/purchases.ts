@@ -1,7 +1,7 @@
 import express from 'express';
 import pool from '../db.js';
 import { getDb } from '../sqlite.js';
-import { getCurrentDateTime } from '../utils/orderParsers.js';
+import { buildUploadUrl, getCurrentDateTime, getLocalDateString } from '../utils/orderParsers.js';
 
 const router = express.Router();
 
@@ -39,19 +39,43 @@ router.get('/', async (req, res) => {
     }
 
     let catalogProducts: any[] = [];
+    const thumbByProductId = new Map<number, string | null>();
     try {
       const [rows]: any = await pool.query(
-        'SELECT id, name, unit_price, purchase_price, current_stock FROM `products` ORDER BY name ASC'
+        `SELECT p.id, p.name, p.unit_price, p.purchase_price, p.current_stock, u.file_name AS thumbnail_file_name
+         FROM \`products\` p
+         LEFT JOIN \`uploads\` u ON u.id = COALESCE(NULLIF(p.thumbnail_img, ''), SUBSTRING_INDEX(p.photos, ',', 1))
+         ORDER BY p.name ASC`
       );
-      catalogProducts = rows;
+      catalogProducts = rows.map((r: any) => {
+        const thumbnail_url = buildUploadUrl(r.thumbnail_file_name);
+        thumbByProductId.set(Number(r.id), thumbnail_url);
+        return {
+          id: r.id,
+          name: r.name,
+          unit_price: r.unit_price,
+          purchase_price: r.purchase_price,
+          current_stock: r.current_stock,
+          thumbnail_url,
+        };
+      });
     } catch {
       catalogProducts = [];
     }
 
+    const enrichedPurchases = purchases.map((p) => ({
+      ...p,
+      thumbnail_url: thumbByProductId.get(Number(p.product_id)) || null,
+    }));
+    const enrichedSummary = Array.from(summaryMap.values()).map((s) => ({
+      ...s,
+      thumbnail_url: thumbByProductId.get(Number(s.product_id)) || null,
+    }));
+
     res.json({
       success: true,
-      purchases,
-      summary: Array.from(summaryMap.values()),
+      purchases: enrichedPurchases,
+      summary: enrichedSummary,
       catalog_products: catalogProducts,
     });
   } catch (err: any) {
@@ -79,7 +103,7 @@ router.post('/', async (req, res) => {
     const qtyNum = Math.max(1, Number(qty) || 1);
     const unitCostNum = Math.max(0, Number(unit_cost) || 0);
     const totalCost = qtyNum * unitCostNum;
-    const dateStr = purchase_date || new Date().toISOString().slice(0, 10);
+    const dateStr = purchase_date || getLocalDateString();
 
     if (!pid || !product_name) {
       return res.status(400).json({ error: 'Product selection is required.' });
@@ -95,6 +119,19 @@ router.post('/', async (req, res) => {
       } else {
         await pool.query(
           'UPDATE `products` SET `current_stock` = `current_stock` + ?, `updated_at` = ? WHERE `id` = ?',
+          [qtyNum, now, pid]
+        );
+      }
+
+      const variationStr = String(variation || '').trim();
+      if (variationStr && variationStr !== 'Standard') {
+        await pool.query(
+          'UPDATE `product_stocks` SET `qty` = `qty` + ?, `updated_at` = ? WHERE `product_id` = ? AND `variant` = ?',
+          [qtyNum, now, pid, variationStr]
+        );
+      } else {
+        await pool.query(
+          "UPDATE `product_stocks` SET `qty` = `qty` + ?, `updated_at` = ? WHERE `product_id` = ? AND (`variant` = '' OR `variant` IS NULL)",
           [qtyNum, now, pid]
         );
       }

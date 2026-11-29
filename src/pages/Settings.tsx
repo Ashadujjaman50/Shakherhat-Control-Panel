@@ -9,6 +9,7 @@ import {
 } from '../components/ui/primitives.js';
 import { useFeedback } from '../components/ui/feedback.js';
 import { MoneyField } from '../components/ui/inputs.js';
+import { parseSqliteDate } from '../utils/orderHelpers.js';
 
 export default function Settings() {
   const {
@@ -17,7 +18,7 @@ export default function Settings() {
   } = useTheme();
   const { toast } = useFeedback();
 
-  const [section, setSection] = useState<'integrations' | 'appearance' | 'activity'>('integrations');
+  const [section, setSection] = useState<'integrations' | 'print' | 'appearance' | 'activity'>('integrations');
   const [showCustomizer, setShowCustomizer] = useState(false);
   const [activeTab, setActiveTab] = useState<Theme>(theme || 'light');
   const [isSandbox, setIsSandbox] = useState(false);
@@ -32,6 +33,7 @@ export default function Settings() {
   const [password, setPassword] = useState('');
   const [storeId, setStoreId] = useState('');
   const [logs, setLogs] = useState<any[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
 
   // Steadfast, SMS & Operational Defaults UI State
   const [steadfastBaseUrl, setSteadfastBaseUrl] = useState('https://portal.packzy.com/api/v1');
@@ -43,8 +45,19 @@ export default function Settings() {
   const [smsSenderId, setSmsSenderId] = useState('');
   const [isSavingSteadfast, setIsSavingSteadfast] = useState(false);
   const [isSavingSms, setIsSavingSms] = useState(false);
+  const [isTestingSms, setIsTestingSms] = useState(false);
   const [isSavingDefaults, setIsSavingDefaults] = useState(false);
   const [isTestingSteadfast, setIsTestingSteadfast] = useState(false);
+
+  // Print Setup State
+  const [printWidthInch, setPrintWidthInch] = useState('3.15');
+  const [printBusinessName, setPrintBusinessName] = useState('');
+  const [printAddress, setPrintAddress] = useState('Ashuganj, Brahmanbaria');
+  const [printPhone, setPrintPhone] = useState('01318140147');
+  const [printEmail, setPrintEmail] = useState('shakherhat2024@gmail.com');
+  const [printFooterNote, setPrintFooterNote] = useState('Thank you for shopping with Shakherhat!');
+  const [printLogoDataUrl, setPrintLogoDataUrl] = useState('');
+  const [isSavingPrint, setIsSavingPrint] = useState(false);
 
   // Local state for Light and Dark theme customization
   const [lightFormColors, setLightFormColors] = useState<ThemeColors>(() => sanitizeThemeColors(lightColors, DEFAULT_LIGHT_COLORS));
@@ -135,15 +148,33 @@ export default function Settings() {
     }
   };
 
-  const fetchLogs = () => {
+  const markLogsAsRead = () => {
+    setUnreadCount(0);
+    fetch('/api/settings/logs/mark-read', { method: 'POST' })
+      .catch(err => console.error('Error marking logs as read:', err));
+  };
+
+  const fetchLogs = (markAsRead = false) => {
     fetch('/api/settings/logs')
       .then(res => res.json())
       .then(data => {
         if (data.success) {
           setLogs(data.logs);
+          if (markAsRead) {
+            markLogsAsRead();
+          } else {
+            setUnreadCount(Number(data.unread_count ?? 0));
+          }
         }
       })
       .catch(err => console.error('Error fetching logs:', err));
+  };
+
+  const handleSectionChange = (next: 'integrations' | 'print' | 'appearance' | 'activity') => {
+    setSection(next);
+    if (next === 'activity') {
+      markLogsAsRead();
+    }
   };
 
   useEffect(() => {
@@ -174,8 +205,71 @@ export default function Settings() {
       })
       .catch(() => {});
 
+    fetch('/api/settings/print')
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success && data.settings) {
+          setPrintWidthInch(String(data.settings.thermal_width_inch ?? 3.15));
+          setPrintBusinessName(String(data.settings.business_name ?? ''));
+          setPrintAddress(String(data.settings.address ?? 'Ashuganj, Brahmanbaria'));
+          setPrintPhone(String(data.settings.phone ?? '01318140147'));
+          setPrintEmail(String(data.settings.email ?? 'shakherhat2024@gmail.com'));
+          setPrintFooterNote(String(data.settings.footer_note ?? 'Thank you for shopping with Shakherhat!'));
+          setPrintLogoDataUrl(String(data.settings.logo_data_url ?? ''));
+        }
+      })
+      .catch(() => {});
+
     fetchLogs();
   }, []);
+
+  const handlePrintLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      showToast('Logo image must be smaller than 2 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setPrintLogoDataUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSavePrintSettings = async () => {
+    const parsedWidth = Number(printWidthInch);
+    if (!Number.isFinite(parsedWidth) || parsedWidth < 1.5 || parsedWidth > 8.5) {
+      showToast('Thermal width must be between 1.5 and 8.5 inches.');
+      return;
+    }
+    setIsSavingPrint(true);
+    try {
+      const res = await fetch('/api/settings/print', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          thermal_width_inch: parsedWidth,
+          business_name: printBusinessName,
+          address: printAddress,
+          phone: printPhone,
+          email: printEmail,
+          footer_note: printFooterNote,
+          logo_data_url: printLogoDataUrl,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to save print setup');
+      showToast('Print setup saved successfully.');
+    } catch (err: any) {
+      showToast('Error saving print setup: ' + err.message);
+    } finally {
+      setIsSavingPrint(false);
+    }
+  };
 
   const saveConfigSection = async (
     payload: Record<string, any>,
@@ -213,6 +307,29 @@ export default function Settings() {
       setIsSavingSms,
       'SMS Gateway API credentials saved to .env.'
     );
+
+  const handleTestSms = async () => {
+    setIsTestingSms(true);
+    try {
+      const res = await fetch('/api/settings/test-sms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          base_url: smsGatewayUrl,
+          api_key: smsApiKey,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'SMS Gateway connection failed');
+      showToast(data.message || 'SMS Gateway API Connected!');
+      fetchLogs();
+    } catch (e: any) {
+      showToast('SMS API Error: ' + e.message);
+      fetchLogs();
+    } finally {
+      setIsTestingSms(false);
+    }
+  };
 
   const handleSaveDefaults = () =>
     saveConfigSection(
@@ -315,8 +432,7 @@ export default function Settings() {
 
   const THEME_CHOICES: { key: ThemePreference; label: string; hint: string; icon: string }[] = [
     { key: 'light', label: 'Light', hint: 'Soft lavender canvas, white cards', icon: 'light_mode' },
-    { key: 'dark', label: 'Dark', hint: 'Deep plum surfaces, easy at night', icon: 'dark_mode' },
-    { key: 'system', label: 'System', hint: 'Follows your device setting', icon: 'system_mode' },
+    { key: 'dark', label: 'Dark', hint: 'Deep slate surfaces, easy at night', icon: 'dark_mode' },
   ];
 
   const credentialInput = (
@@ -350,11 +466,12 @@ export default function Settings() {
       <div className="border-b border-outline-variant">
         <Tabs
           value={section}
-          onChange={setSection}
+          onChange={handleSectionChange}
           tabs={[
             { key: 'integrations', label: 'Integrations', icon: 'api' },
+            { key: 'print', label: 'Print setup', icon: 'printer' },
             { key: 'appearance', label: 'Appearance', icon: 'palette' },
-            { key: 'activity', label: 'API activity', icon: 'analytics', count: logs.length },
+            { key: 'activity', label: 'API activity', icon: 'analytics', count: unreadCount > 0 ? unreadCount : undefined },
           ] as const}
         />
       </div>
@@ -500,7 +617,10 @@ export default function Settings() {
                       placeholder: 'e.g. SHAKHERHAT',
                     })}
                   </div>
-                  <div className="flex justify-end border-t border-outline-variant pt-4">
+                  <div className="flex flex-col-reverse gap-2 border-t border-outline-variant pt-4 sm:flex-row sm:justify-between">
+                    <Button variant="outline" iconLeft="api" isLoading={isTestingSms} loadingText="Testing…" onClick={handleTestSms}>
+                      Test SMS
+                    </Button>
                     <Button variant="primary" iconLeft="save" isLoading={isSavingSms} loadingText="Saving…" onClick={handleSaveSms}>
                       Save SMS API
                     </Button>
@@ -548,7 +668,7 @@ export default function Settings() {
         <div className="space-y-6">
           <Card>
             <CardHeader icon="palette" title="Theme" description="Saved on this device and applied instantly." />
-            <div role="radiogroup" aria-label="Theme" className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-3">
+            <div role="radiogroup" aria-label="Theme" className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-2">
               {THEME_CHOICES.map((c) => {
                 const active = preference === c.key;
                 return (
@@ -675,15 +795,200 @@ export default function Settings() {
         </div>
       )}
 
+      {/* ---------------- Print setup ---------------- */}
+      {section === 'print' && (
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+          <Card>
+            <CardHeader
+              icon="printer"
+              title="Thermal print setup"
+              description="Configure receipt paper width and business header details shown on Thermal Invoices"
+            />
+            <div className="space-y-6 p-5">
+              {/* Thermal Paper Width */}
+              <div className="space-y-2.5">
+                <label className="ui-label" htmlFor="ps-width">Thermal print width (inches)</label>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { label: '2 inch', value: '2', hint: '51 mm' },
+                    { label: '3 inch', value: '3', hint: '76 mm' },
+                    { label: '3.2 inch', value: '3.2', hint: '81 mm' },
+                  ].map((preset) => {
+                    const active = Math.abs((Number(printWidthInch) || 0) - Number(preset.value)) < 0.05;
+                    return (
+                      <button
+                        key={preset.value}
+                        type="button"
+                        onClick={() => setPrintWidthInch(preset.value)}
+                        className={cx(
+                          'inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors',
+                          active
+                            ? 'border-primary bg-primary-soft text-on-primary-soft'
+                            : 'border-outline-variant bg-surface-container-low text-on-surface hover:bg-surface-container'
+                        )}
+                      >
+                        <span>{preset.label}</span>
+                        <span className="text-[11px] opacity-75">({preset.hint})</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-3 pt-1">
+                  <input
+                    id="ps-width"
+                    type="number"
+                    step="0.05"
+                    min="1.5"
+                    max="8.5"
+                    value={printWidthInch}
+                    onChange={(e) => setPrintWidthInch(e.target.value)}
+                    className="ui-input max-w-[140px] tabular-nums"
+                  />
+                  <span className="text-xs text-on-surface-variant tabular-nums">
+                    ≈ {Math.round((Number(printWidthInch) || 3.15) * 25.4)} mm paper width
+                  </span>
+                </div>
+              </div>
+
+              {/* Thermal Logo */}
+              <div className="space-y-2.5 border-t border-outline-variant pt-5">
+                <span className="ui-label">Thermal invoice logo</span>
+                <div className="flex flex-wrap items-center gap-4">
+                  <div className="flex h-16 min-w-[140px] items-center justify-center rounded-xl border border-outline-variant bg-white px-4 py-2">
+                    <img
+                      src={printLogoDataUrl || '/thermal-logo.png'}
+                      alt="Thermal logo"
+                      className="max-h-11 w-auto object-contain"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-outline-variant bg-surface-container-low px-3 text-xs font-semibold text-on-surface transition-colors hover:bg-surface-container">
+                      <Icon name="upload" size={14} />
+                      <span>Upload logo</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                        onChange={handlePrintLogoUpload}
+                        className="sr-only"
+                      />
+                    </label>
+                    {printLogoDataUrl && (
+                      <Button variant="outline" size="sm" onClick={() => setPrintLogoDataUrl('')}>
+                        Reset default
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                <p className="text-xs text-on-surface-muted">PNG, JPG, WEBP or SVG (max 2 MB).</p>
+              </div>
+
+              {/* Business Header Info */}
+              <div className="grid grid-cols-1 gap-4 border-t border-outline-variant pt-5 sm:grid-cols-2">
+                <Field label="Business name (optional)" htmlFor="ps-biz" className="sm:col-span-2">
+                  <input
+                    id="ps-biz"
+                    type="text"
+                    value={printBusinessName}
+                    onChange={(e) => setPrintBusinessName(e.target.value)}
+                    placeholder="Leave blank if included in logo"
+                    className="ui-input"
+                  />
+                </Field>
+                <Field label="Address" htmlFor="ps-addr" className="sm:col-span-2">
+                  <input
+                    id="ps-addr"
+                    type="text"
+                    value={printAddress}
+                    onChange={(e) => setPrintAddress(e.target.value)}
+                    placeholder="Ashuganj, Brahmanbaria"
+                    className="ui-input"
+                  />
+                </Field>
+                <Field label="Phone" htmlFor="ps-phone">
+                  <input
+                    id="ps-phone"
+                    type="text"
+                    value={printPhone}
+                    onChange={(e) => setPrintPhone(e.target.value)}
+                    placeholder="01318140147"
+                    className="ui-input"
+                  />
+                </Field>
+                <Field label="Email" htmlFor="ps-email">
+                  <input
+                    id="ps-email"
+                    type="email"
+                    value={printEmail}
+                    onChange={(e) => setPrintEmail(e.target.value)}
+                    placeholder="shakherhat2024@gmail.com"
+                    className="ui-input"
+                  />
+                </Field>
+                <Field label="Footer note" htmlFor="ps-footer" className="sm:col-span-2">
+                  <input
+                    id="ps-footer"
+                    type="text"
+                    value={printFooterNote}
+                    onChange={(e) => setPrintFooterNote(e.target.value)}
+                    placeholder="Thank you for shopping with Shakherhat!"
+                    className="ui-input"
+                  />
+                </Field>
+              </div>
+            </div>
+            <div className="flex justify-end border-t border-outline-variant bg-surface-container-low px-5 py-3.5">
+              <Button variant="primary" iconLeft="save" onClick={handleSavePrintSettings} isLoading={isSavingPrint} loadingText="Saving…">
+                Save print setup
+              </Button>
+            </div>
+          </Card>
+
+          {/* Live Thermal Preview */}
+          <Card>
+            <CardHeader
+              icon="receipt_long"
+              title="Header preview"
+              description={`Width: ${printWidthInch || 3.15} inch (≈ ${Math.round((Number(printWidthInch) || 3.15) * 25.4)} mm)`}
+            />
+            <div className="flex justify-center p-5">
+              <div
+                style={{
+                  width: `${Math.min(340, Math.max(195, Math.round((Number(printWidthInch) || 3.15) * 25.4 * 3.4)))}px`,
+                }}
+                className="rounded-lg border border-outline-variant bg-white p-4 text-center text-[#0f172a] shadow-sm transition-all"
+              >
+                <img
+                  src={printLogoDataUrl || '/thermal-logo.png'}
+                  alt="Preview logo"
+                  className="mx-auto mb-1.5 max-h-10 w-auto object-contain"
+                />
+                {printBusinessName.trim() && (
+                  <p className="text-sm font-bold leading-tight">{printBusinessName}</p>
+                )}
+                {printAddress.trim() && <p className="text-[11px] text-[#475569]">{printAddress}</p>}
+                {printPhone.trim() && <p className="text-[11px] text-[#475569]">Ph: {printPhone}</p>}
+                {printEmail.trim() && <p className="text-[10.5px] text-[#475569]">Email: {printEmail}</p>}
+                <p className="mt-1.5 text-xs font-bold tracking-wide">THERMAL INVOICE</p>
+                <div className="my-2.5 border-t border-dashed border-[#64748b]" />
+                <p className="text-[10.5px] text-[#64748b]">Order #20261129-12345678</p>
+                <div className="mt-4 border-t border-[#0f172a] pt-2 text-[10px] text-[#475569]">
+                  {printFooterNote || 'Thank you for shopping with Shakherhat!'}
+                </div>
+              </div>
+            </div>
+          </Card>
+        </div>
+      )}
+
       {/* ---------------- Activity log ---------------- */}
       {section === 'activity' && (
         <Card>
           <CardHeader
             icon="analytics"
-            title="Courier API activity"
-            description="Most recent Pathao & Steadfast calls and settings changes"
+            title="API activity"
+            description="Most recent Pathao, Steadfast & SMS API calls and settings changes"
             actions={
-              <Button variant="outline" size="sm" iconLeft="refresh" onClick={fetchLogs}>
+              <Button variant="outline" size="sm" iconLeft="refresh" onClick={() => fetchLogs(true)}>
                 Refresh
               </Button>
             }
@@ -756,18 +1061,18 @@ function ThemePreview({ kind }: { kind: ThemePreference }) {
     </div>
   );
   const dark = (
-    <div className="flex h-full w-full gap-1.5 bg-[#17141C] p-2">
-      <div className="w-1/4 space-y-1 rounded-md bg-[#211D27] p-1.5 ring-1 ring-[#39313F]">
-        <div className="h-1.5 w-full rounded-full bg-[#C7A4EA]" />
-        <div className="h-1.5 w-3/4 rounded-full bg-[#352640]" />
-        <div className="h-1.5 w-2/3 rounded-full bg-[#352640]" />
+    <div className="flex h-full w-full gap-1.5 bg-[#0F172A] p-2">
+      <div className="w-1/4 space-y-1 rounded-md bg-[#1E293B] p-1.5 ring-1 ring-[#334155]">
+        <div className="h-1.5 w-full rounded-full bg-[#8E58C4]" />
+        <div className="h-1.5 w-3/4 rounded-full bg-[#334155]" />
+        <div className="h-1.5 w-2/3 rounded-full bg-[#334155]" />
       </div>
       <div className="flex-1 space-y-1.5">
         <div className="flex gap-1.5">
-          <div className="h-6 flex-1 rounded-md bg-[#211D27] ring-1 ring-[#39313F]" />
-          <div className="h-6 flex-1 rounded-md bg-[#211D27] ring-1 ring-[#39313F]" />
+          <div className="h-6 flex-1 rounded-md bg-[#1E293B] ring-1 ring-[#334155]" />
+          <div className="h-6 flex-1 rounded-md bg-[#1E293B] ring-1 ring-[#334155]" />
         </div>
-        <div className="flex h-10 items-end gap-1 rounded-md bg-[#211D27] p-1.5 ring-1 ring-[#39313F]">
+        <div className="flex h-10 items-end gap-1 rounded-md bg-[#1E293B] p-1.5 ring-1 ring-[#334155]">
           {[40, 70, 55, 90, 65].map((h, i) => (
             <span key={i} className="flex-1 rounded-t-sm bg-[#7C49AE]" style={{ height: `${h}%` }} />
           ))}
@@ -780,27 +1085,29 @@ function ThemePreview({ kind }: { kind: ThemePreference }) {
     <div aria-hidden="true" className="relative h-24 overflow-hidden rounded-xl ring-1 ring-outline-variant">
       {kind === 'light' && light}
       {kind === 'dark' && dark}
-      {kind === 'system' && (
-        <>
-          {light}
-          <div className="absolute inset-0" style={{ clipPath: 'polygon(55% 0, 100% 0, 100% 100%, 45% 100%)' }}>
-            {dark}
-          </div>
-        </>
-      )}
     </div>
   );
 }
 
-/** "SAVE_STEADFAST_DEFAULTS" → "Save steadfast defaults" */
+const ACTION_TITLE_MAP: Record<string, string> = {
+  TEST_API: 'Test Pathao API',
+  TEST_PATHAO_API: 'Test Pathao API',
+  SAVE_CREDENTIALS: 'Save Pathao API',
+  SAVE_PATHAO_API: 'Save Pathao API',
+  TEST_STEADFAST_API: 'Test Steadfast API',
+  SAVE_STEADFAST_API: 'Save Steadfast API',
+  SEND_STEADFAST: 'Send to Steadfast API',
+  TEST_SMS_API: 'Test SMS API',
+  SAVE_SMS_API: 'Save SMS API',
+  SEND_SMS: 'Send SMS API',
+  SEND_SMS_CAMPAIGN: 'Send SMS Campaign API',
+  SAVE_STEADFAST_DEFAULTS: 'Save Steadfast & SMS API',
+  SAVE_OPERATIONAL_DEFAULTS: 'Save Operational Defaults',
+};
+
+/** Maps internal log action keys to explicit API-named activity titles. */
 function humanizeAction(action: string) {
+  if (action && ACTION_TITLE_MAP[action]) return ACTION_TITLE_MAP[action];
   const s = String(action || '').replace(/_/g, ' ').toLowerCase().trim();
   return s ? s.charAt(0).toUpperCase() + s.slice(1) : 'Activity';
-}
-
-/** SQLite CURRENT_TIMESTAMP is UTC without a zone marker; mark it as UTC so local time is correct. */
-function parseSqliteDate(value: string) {
-  if (!value) return new Date(NaN);
-  const hasZone = /[zZ]|[+-]\d{2}:?\d{2}$/.test(value);
-  return new Date(hasZone ? value : `${value.replace(' ', 'T')}Z`);
 }

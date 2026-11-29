@@ -32,7 +32,7 @@ This app runs alongside an existing Laravel "Active eCommerce CMS" MySQL databas
 
 3. USE SQLITE FOR ALL HELPER / CUSTOM / ACCOUNTING DATA:
    - All custom configuration, expenses, purchases, audit logs, stock-restore
-     guards, and SMS campaigns live in `pathao_logs.sqlite` (`src/server/sqlite.ts`).
+     guards, and SMS campaigns live in `management_logs.sqlite` (`src/server/sqlite.ts`).
 
 4. BUILD & SERVER BEHAVIOR (`server.ts`):
    - `server.ts` serves static files from `dist/` whenever `dist/index.html` exists.

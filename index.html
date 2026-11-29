@@ -12,12 +12,11 @@
       (function () {
         try {
           var pref = localStorage.getItem('theme');
-          if (pref !== 'light' && pref !== 'dark') pref = 'system';
-          var dark = pref === 'dark' || (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var dark = pref === 'dark';
           var root = document.documentElement;
           root.classList.toggle('dark', dark);
           var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute('content', dark ? '#17141C' : '#F7F5FA');
+          if (meta) meta.setAttribute('content', dark ? '#0F172A' : '#F7F5FA');
         } catch (e) {}
       })();
     </script>

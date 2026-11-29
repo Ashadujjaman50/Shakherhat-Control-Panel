@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
 import { getSmsGatewayCredentials, getSteadfastCredentials } from '../utils/steadfastConfig.js';
+import { issuePathaoToken } from '../utils/pathaoClient.js';
 
 const router = express.Router();
 
@@ -65,16 +66,16 @@ const DEFAULT_LIGHT_DEFAULTS = {
 const DEFAULT_DARK_DEFAULTS = {
   primary_color: '#7C49AE',
   secondary_color: '#FF6B0B',
-  sidebar_color: '#1B1820',
-  header_color: '#17141C',
-  background_color: '#17141C',
-  surface_color: '#211D27',
-  card_border_color: '#39313F',
-  sidebar_border_color: '#39313F',
-  header_border_color: '#39313F',
-  text_color: '#F7F4FA',
-  success_color: '#4ADE80',
-  warning_color: '#FBBF24',
+  sidebar_color: '#1E293B',
+  header_color: '#1E293B',
+  background_color: '#0F172A',
+  surface_color: '#1E293B',
+  card_border_color: '#334155',
+  sidebar_border_color: '#334155',
+  header_border_color: '#334155',
+  text_color: '#F8FAFC',
+  success_color: '#34D399',
+  warning_color: '#F59E0B',
   danger_color: '#F87171',
   info_color: '#60A5FA'
 };
@@ -166,76 +167,35 @@ router.post('/credentials', async (req, res) => {
     
     updateEnvFile(updates);
     
-    await logPathaoAction('SAVE_CREDENTIALS', 'SUCCESS', `Sandbox: ${is_sandbox}`);
+    await logPathaoAction('SAVE_PATHAO_API', 'SUCCESS', `Sandbox: ${is_sandbox}`);
     res.json({ success: true, message: 'Credentials saved to .env successfully.' });
   } catch (err: any) {
-    await logPathaoAction('SAVE_CREDENTIALS', 'ERROR', err.message);
+    await logPathaoAction('SAVE_PATHAO_API', 'ERROR', err.message);
     res.status(500).json({ error: err.message });
   }
 });
 
 router.post('/test-pathao', async (req, res) => {
   try {
-    const envPath = getEnvPath();
-    let currentEnv = process.env;
-    if (fs.existsSync(envPath)) {
-      const parsed = dotenv.parse(fs.readFileSync(envPath));
-      currentEnv = { ...process.env, ...parsed };
-    }
-    
-    const is_sandbox = currentEnv.PATHAO_IS_SANDBOX === 'true';
-    const baseUrl = is_sandbox ? 'https://courier-api-sandbox.pathao.com' : 'https://api-hermes.pathao.com';
-    const client_id = is_sandbox ? currentEnv.PATHAO_SANDBOX_CLIENT_ID : currentEnv.PATHAO_CLIENT_ID;
-    const client_secret = is_sandbox ? currentEnv.PATHAO_SANDBOX_SECRET_KEY : currentEnv.PATHAO_SECRET_KEY;
-    const username = is_sandbox ? currentEnv.PATHAO_SANDBOX_USERNAME : currentEnv.PATHAO_USERNAME;
-    const password = is_sandbox ? currentEnv.PATHAO_SANDBOX_PASSWORD : currentEnv.PATHAO_PASSWORD;
-
-    if (!client_id || !client_secret || !username || !password) {
-      throw new Error('Missing Pathao API credentials. Please save them first.');
-    }
-
-    const payload = {
-      client_id,
-      client_secret,
-      username,
-      password,
-      grant_type: 'password'
-    };
-
-    const response = await fetch(`${baseUrl}/aladdin/api/v1/issue-token`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json'
-      },
-      body: JSON.stringify(payload)
-    });
-
-    const data: any = await response.json();
-
-    if (!response.ok) {
-      const errorMsg = data.message || data.error || 'Failed to authenticate with Pathao API';
-      throw new Error(errorMsg);
-    }
-
-    const access_token = data.access_token;
-    const refresh_token = data.refresh_token;
+    const issued = await issuePathaoToken();
+    const access_token = issued.accessToken;
+    const refresh_token = issued.refreshToken;
 
     await logPathaoAction(
-      'TEST_API', 
-      'SUCCESS', 
-      `Successfully issued token for username: ${username}. Sandbox: ${is_sandbox}`
+      'TEST_PATHAO_API',
+      'SUCCESS',
+      `Successfully issued & cached token for username: ${issued.username}. Sandbox: ${issued.isSandbox}`
     );
-    
-    res.json({ 
-      success: true, 
-      message: 'API Connection Successful! Token issued.',
+
+    res.json({
+      success: true,
+      message: 'API Connection Successful! Token issued and saved.',
       refresh_token,
       access_token,
-      data
+      data: issued.data,
     });
   } catch (err: any) {
-    await logPathaoAction('TEST_API', 'ERROR', err.message);
+    await logPathaoAction('TEST_PATHAO_API', 'ERROR', err.message);
     res.status(500).json({ error: err.message });
   }
 });
@@ -245,7 +205,18 @@ router.get('/logs', async (req, res) => {
     const db = getDb();
     const stmt = db.prepare('SELECT * FROM pathao_api_logs ORDER BY created_at DESC LIMIT 50');
     const logs = stmt.all();
-    res.json({ success: true, logs });
+    const unreadRow = db.prepare('SELECT COUNT(*) as count FROM pathao_api_logs WHERE COALESCE(is_read, 0) = 0').get() as any;
+    res.json({ success: true, logs, unread_count: Number(unreadRow?.count || 0) });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/logs/mark-read', async (_req, res) => {
+  try {
+    const db = getDb();
+    db.prepare('UPDATE pathao_api_logs SET is_read = 1 WHERE COALESCE(is_read, 0) = 0').run();
+    res.json({ success: true, unread_count: 0 });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -413,16 +384,26 @@ router.get('/steadfast', (req, res) => {
 });
 
 router.post('/steadfast', async (req, res) => {
+  const {
+    api_key,
+    secret_key,
+    base_url,
+    default_packaging_cost,
+    sms_gateway_url,
+    sms_sender_id,
+    sms_api_key,
+  } = req.body || {};
+  const hasSteadfastUpdate = api_key !== undefined || secret_key !== undefined || base_url !== undefined;
+  const hasSmsUpdate = sms_gateway_url !== undefined || sms_api_key !== undefined || sms_sender_id !== undefined;
+  const saveAction = hasSteadfastUpdate && !hasSmsUpdate
+    ? 'SAVE_STEADFAST_API'
+    : hasSmsUpdate && !hasSteadfastUpdate
+      ? 'SAVE_SMS_API'
+      : default_packaging_cost !== undefined && !hasSteadfastUpdate && !hasSmsUpdate
+        ? 'SAVE_OPERATIONAL_DEFAULTS'
+        : 'SAVE_STEADFAST_DEFAULTS';
+
   try {
-    const {
-      api_key,
-      secret_key,
-      base_url,
-      default_packaging_cost,
-      sms_gateway_url,
-      sms_sender_id,
-      sms_api_key,
-    } = req.body;
     const db = getDb();
     const currentSf = getSteadfastCredentials();
     const currentSms = getSmsGatewayCredentials();
@@ -463,10 +444,19 @@ router.post('/steadfast', async (req, res) => {
       sms_sender_id ?? existingDef?.sender_id ?? ''
     );
 
-    await logPathaoAction('SAVE_STEADFAST_DEFAULTS', 'SUCCESS', 'Saved Steadfast & SMS keys to .env and defaults to SQLite.');
+    const saveDetails =
+      saveAction === 'SAVE_STEADFAST_API'
+        ? 'Saved Steadfast API credentials to .env.'
+        : saveAction === 'SAVE_SMS_API'
+          ? 'Saved SMS Gateway API credentials to .env and sender ID to SQLite.'
+          : saveAction === 'SAVE_OPERATIONAL_DEFAULTS'
+            ? `Saved default packaging cost (৳${Number(default_packaging_cost) || 15}) to SQLite.`
+            : 'Saved Steadfast & SMS keys to .env and defaults to SQLite.';
+
+    await logPathaoAction(saveAction, 'SUCCESS', saveDetails);
     res.json({ success: true, message: 'Steadfast & SMS credentials saved to .env and defaults saved to SQLite.' });
   } catch (err: any) {
-    await logPathaoAction('SAVE_STEADFAST_DEFAULTS', 'ERROR', err.message);
+    await logPathaoAction(saveAction, 'ERROR', err.message);
     res.status(500).json({ error: err.message });
   }
 });
@@ -495,6 +485,122 @@ router.post('/test-steadfast', async (req, res) => {
     res.json({ success: true, message: 'Steadfast API connected!', data });
   } catch (err: any) {
     await logPathaoAction('TEST_STEADFAST_API', 'ERROR', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/test-sms', async (req, res) => {
+  try {
+    const sms = getSmsGatewayCredentials();
+    const rawUrl = req.body?.base_url ? String(req.body.base_url).trim().replace(/\/+$/, '') : '';
+    const baseUrl = rawUrl || sms.baseUrl || 'https://api.shakherhat.com';
+    const rawKey = req.body?.api_key && req.body.api_key !== '********' ? String(req.body.api_key).trim() : '';
+    const apiKey = rawKey || sms.apiKey;
+
+    if (!apiKey) {
+      throw new Error('Missing SMS API Key in .env. Please save it first.');
+    }
+
+    const response = await fetch(baseUrl, {
+      method: 'GET',
+      headers: {
+        'X-API-KEY': apiKey,
+      },
+    });
+    const rawText = await response.text();
+    let parsed: any = rawText;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      // Plain text response such as "✅ Shakherhat API is running."
+    }
+
+    if (!response.ok) {
+      const errMsg = typeof parsed === 'object' && parsed?.message ? parsed.message : rawText || `HTTP ${response.status}`;
+      throw new Error(errMsg);
+    }
+
+    const details = typeof parsed === 'string' ? parsed : JSON.stringify(parsed);
+    await logPathaoAction('TEST_SMS_API', 'SUCCESS', details || 'SMS Gateway API connected.');
+    res.json({
+      success: true,
+      message: typeof parsed === 'string' ? parsed : (parsed?.message || 'SMS Gateway API connected!'),
+      data: parsed,
+    });
+  } catch (err: any) {
+    await logPathaoAction('TEST_SMS_API', 'ERROR', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+const DEFAULT_PRINT_SETTINGS = {
+  thermal_width_inch: 3.15,
+  business_name: '',
+  address: 'Ashuganj, Brahmanbaria',
+  phone: '01318140147',
+  email: 'shakherhat2024@gmail.com',
+  footer_note: 'Thank you for shopping with Shakherhat!',
+  logo_data_url: '',
+};
+
+router.get('/print', (_req, res) => {
+  try {
+    const db = getDb();
+    const row = db.prepare('SELECT * FROM print_settings WHERE id = 1').get() as any;
+    const settings = row
+      ? {
+          thermal_width_inch: Number(row.thermal_width_inch) || DEFAULT_PRINT_SETTINGS.thermal_width_inch,
+          business_name: String(row.business_name ?? ''),
+          address: String(row.address ?? DEFAULT_PRINT_SETTINGS.address),
+          phone: String(row.phone ?? DEFAULT_PRINT_SETTINGS.phone),
+          email: String(row.email ?? DEFAULT_PRINT_SETTINGS.email),
+          footer_note: String(row.footer_note ?? DEFAULT_PRINT_SETTINGS.footer_note),
+          logo_data_url: String(row.logo_data_url ?? ''),
+        }
+      : { ...DEFAULT_PRINT_SETTINGS };
+    res.json({ success: true, settings });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/print', (req, res) => {
+  try {
+    const body = req.body || {};
+    const parsedWidth = Number(body.thermal_width_inch);
+    const widthInch = Number.isFinite(parsedWidth) ? Math.min(8.5, Math.max(1.5, parsedWidth)) : 3.15;
+    const businessName = String(body.business_name ?? '').trim().slice(0, 120);
+    const address = String(body.address ?? '').trim().slice(0, 240);
+    const phone = String(body.phone ?? '').trim().slice(0, 80);
+    const email = String(body.email ?? '').trim().slice(0, 120);
+    const footerNote = String(body.footer_note ?? '').trim().slice(0, 200);
+    const logoDataUrl = String(body.logo_data_url ?? '').trim();
+
+    if (logoDataUrl && !/^data:image\/(png|jpeg|jpg|webp|svg\+xml|gif);base64,/i.test(logoDataUrl)) {
+      return res.status(400).json({ error: 'Invalid logo image format.' });
+    }
+    if (logoDataUrl.length > 3_500_000) {
+      return res.status(400).json({ error: 'Logo image is too large (max ~2MB).' });
+    }
+
+    const db = getDb();
+    db.prepare(
+      `INSERT INTO print_settings (id, thermal_width_inch, business_name, address, phone, email, footer_note, logo_data_url, updated_at)
+       VALUES (1, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT(id) DO UPDATE SET
+         thermal_width_inch = excluded.thermal_width_inch,
+         business_name = excluded.business_name,
+         address = excluded.address,
+         phone = excluded.phone,
+         email = excluded.email,
+         footer_note = excluded.footer_note,
+         logo_data_url = excluded.logo_data_url,
+         updated_at = CURRENT_TIMESTAMP`
+    ).run(widthInch, businessName, address, phone, email, footerNote, logoDataUrl);
+
+    const saved = db.prepare('SELECT * FROM print_settings WHERE id = 1').get() as any;
+    res.json({ success: true, settings: saved });
+  } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
 });

@@ -1,16 +1,19 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from 'react-dom';
+import { useNavigate } from 'react-router-dom';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import Button from '../components/ui/Button.js';
 import Icon from '../components/ui/Icon.js';
 import {
-  Badge, Card, EmptyState, InlineAlert, KeyValue, Modal, PageHeader, SearchInput, SegmentedControl,
+  Badge, Card, EmptyState, InlineAlert, KeyValue, Modal, PageHeader, ProductThumb, SearchInput, SegmentedControl,
   StatusBadge, TableSkeleton, Tabs, Skeleton, cx, prettyStatus,
 } from '../components/ui/primitives.js';
 import type { BadgeTone } from '../components/ui/primitives.js';
 import { useFeedback } from '../components/ui/feedback.js';
 import { MoneyField, QtyStepper } from '../components/ui/inputs.js';
-import { formatBDT, getOrderCourierInfo, parseShippingAddress } from '../utils/orderHelpers.js';
+import { formatBDT, formatLocalDateTime, getLocalDateString, getOrderCourierInfo, parseShippingAddress } from '../utils/orderHelpers.js';
+import { downloadOrderInvoicePdf, printOrderDocument } from '../utils/orderPrint.js';
 
 interface EditableOrderItem {
   id: string;
@@ -20,10 +23,12 @@ interface EditableOrderItem {
   variation: string;
   price: number;
   quantity: number;
+  thumbnail_url?: string | null;
   available_variations: string[];
 }
 
 export default function Orders() {
+  const navigate = useNavigate();
   const [orders, setOrders] = useState<any[]>([]);
   const [catalogProducts, setCatalogProducts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -43,11 +48,13 @@ export default function Orders() {
   // Unified Courier + Order Editing UI State
   const [selectedCourierProvider, setSelectedCourierProvider] = useState<'pathao' | 'steadfast'>('pathao');
   const [steadfastConsignmentInput, setSteadfastConsignmentInput] = useState('');
+  const [savingSteadfastConsignment, setSavingSteadfastConsignment] = useState(false);
   const [syncingSteadfast, setSyncingSteadfast] = useState(false);
+  const [liveSteadfastData, setLiveSteadfastData] = useState<any | null>(null);
+  const [updatingSteadfast, setUpdatingSteadfast] = useState(false);
   const [manualOrderStatus, setManualOrderStatus] = useState('pending');
   const [savingStatus, setSavingStatus] = useState(false);
-  const [cancellingOrder, setCancellingOrder] = useState(false);
-  const [restoreStockOnCancel, setRestoreStockOnCancel] = useState(true);
+  const [restoreStockOnSync, setRestoreStockOnSync] = useState(true);
 
   // Order Items Editor UI State
   const [editableItems, setEditableItems] = useState<EditableOrderItem[]>([]);
@@ -109,9 +116,11 @@ export default function Orders() {
     setPreviewOrder(order);
     setModalTab(initialTab);
     setLivePathaoData(null);
+    setLiveSteadfastData(null);
+    setRestoreStockOnSync(true);
     setSyncError(null);
     setSelectedCourierProvider(courierInfo.provider === 'Steadfast' ? 'steadfast' : 'pathao');
-    setSteadfastConsignmentInput(order.steadfast_consignment_id || order.steadfast_tracking_code || '');
+    setSteadfastConsignmentInput('');
     setManualOrderStatus(order.delivery_status || 'pending');
     setLoadingItems(true);
 
@@ -136,6 +145,7 @@ export default function Orders() {
               variation: it.variation || 'Standard',
               price: Number((totalLine / qty).toFixed(2)),
               quantity: qty,
+              thumbnail_url: it.thumbnail_url || null,
               available_variations: it.available_variations || [it.variation || 'Standard'],
             };
           })
@@ -234,7 +244,8 @@ export default function Orders() {
         return;
       }
       if (data && data.data) {
-        setLivePathaoData(data.data);
+        setLivePathaoData({ ...data.data, _mapped_delivery_status: data.mapped_delivery_status });
+        setRestoreStockOnSync(true);
       } else {
         setSyncError('Received invalid data format from Pathao API.');
       }
@@ -246,6 +257,18 @@ export default function Orders() {
     }
   };
 
+  const isPathaoCancelLive = Boolean(
+    livePathaoData &&
+      (livePathaoData._mapped_delivery_status === 'cancelled' ||
+        ['return', 'returned', 'paid return'].includes(
+          String(livePathaoData.order_status || livePathaoData.order_status_slug || '').trim().toLowerCase()
+        ))
+  );
+
+  const isSteadfastCancelLive = Boolean(
+    liveSteadfastData && liveSteadfastData.mapped?.delivery_status === 'cancelled'
+  );
+
   const handleUpdatePathao = async () => {
     if (!previewOrder || !livePathaoData) return;
     setUpdatingPathao(true);
@@ -255,7 +278,10 @@ export default function Orders() {
       const res = await fetch(`/api/orders/${targetId}/pathao-status`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pathao_data: livePathaoData })
+        body: JSON.stringify({
+          pathao_data: livePathaoData,
+          restore_stock: isPathaoCancelLive ? restoreStockOnSync : false,
+        })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to update status in database');
@@ -271,7 +297,11 @@ export default function Orders() {
       setOrders(prev => prev.map(o => (String(o.id) === String(previewOrder.id) || String(o.code) === String(previewOrder.code)) ? updatedOrder : o));
       setPreviewOrder(updatedOrder);
       setLivePathaoData(null);
-      showToast(`Order #${previewOrder.code || previewOrder.id} status updated in database!`);
+      if (data.stock_restored) {
+        showToast(`Order #${previewOrder.code || previewOrder.id} updated & stock restored!`);
+      } else {
+        showToast(`Order #${previewOrder.code || previewOrder.id} status updated in database!`);
+      }
       refreshOrders();
     } catch (e: any) {
       console.error(e);
@@ -403,6 +433,29 @@ export default function Orders() {
     }
   };
 
+  const handleManualSteadfastConsignment = async () => {
+    if (!previewOrder || !steadfastConsignmentInput) return;
+    setSavingSteadfastConsignment(true);
+    setSyncError(null);
+    try {
+      const res = await fetch(`/api/orders/${previewOrder.id}/steadfast-consignment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ consignment_id: steadfastConsignmentInput })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to save');
+      setPreviewOrder(data.order);
+      setOrders(prev => prev.map(o => (o.id === previewOrder.id ? data.order : o)));
+      setSteadfastConsignmentInput('');
+      showToast('Steadfast Consignment ID attached!');
+    } catch (e: any) {
+      setSyncError(e.message);
+    } finally {
+      setSavingSteadfastConsignment(false);
+    }
+  };
+
   const handleSyncSteadfast = async () => {
     if (!previewOrder) return;
     setSyncingSteadfast(true);
@@ -411,17 +464,50 @@ export default function Orders() {
       const res = await fetch(`/api/orders/${previewOrder.id}/sync-steadfast`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ consignment_id: steadfastConsignmentInput })
+        body: JSON.stringify({
+          consignment_id: previewOrder.steadfast_consignment_id || steadfastConsignmentInput || undefined,
+          preview_only: true,
+        })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Steadfast sync failed');
-      setPreviewOrder(data.order);
-      setOrders(prev => prev.map(o => (o.id === previewOrder.id ? data.order : o)));
-      showToast(`Steadfast synced: ${data.order?.steadfast_status}`);
+      setLiveSteadfastData(data);
+      setRestoreStockOnSync(true);
     } catch (e: any) {
       setSyncError(e.message);
     } finally {
       setSyncingSteadfast(false);
+    }
+  };
+
+  const handleUpdateSteadfast = async () => {
+    if (!previewOrder || !liveSteadfastData) return;
+    setUpdatingSteadfast(true);
+    setSyncError(null);
+    try {
+      const res = await fetch(`/api/orders/${previewOrder.id}/steadfast-status`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          steadfast_data: liveSteadfastData,
+          restore_stock: isSteadfastCancelLive ? restoreStockOnSync : false,
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to update Steadfast status');
+      setPreviewOrder(data.order);
+      setOrders(prev => prev.map(o => (o.id === previewOrder.id ? data.order : o)));
+      setLiveSteadfastData(null);
+      if (data.stock_restored) {
+        showToast(`Order #${previewOrder.code} updated to ${data.order?.steadfast_status} & stock restored!`);
+      } else {
+        showToast(`Order #${previewOrder.code} Steadfast status updated to ${data.order?.steadfast_status}!`);
+      }
+      refreshOrders();
+    } catch (e: any) {
+      setSyncError(e.message);
+    } finally {
+      setUpdatingSteadfast(false);
     }
   };
 
@@ -443,44 +529,6 @@ export default function Orders() {
       showToast(`Error: ${e.message}`);
     } finally {
       setSavingStatus(false);
-    }
-  };
-
-  const handleCancelOrderRestoreStock = async () => {
-    if (!previewOrder) return;
-    const ok = await confirm({
-      title: `Cancel order #${previewOrder.code}?`,
-      description: restoreStockOnCancel
-        ? 'The order is kept for monthly reports and its product quantities are returned to stock.'
-        : 'The order is kept for monthly reports. Stock will not be restored.',
-      confirmLabel: 'Cancel order',
-      cancelLabel: 'Keep order',
-      destructive: true,
-    });
-    if (!ok) return;
-    setCancellingOrder(true);
-    try {
-      const res = await fetch(`/api/orders/${previewOrder.id}/cancel`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ restore_stock: restoreStockOnCancel })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Cancel failed');
-      setPreviewOrder(data.order);
-      setManualOrderStatus('cancelled');
-      setOrders(prev => prev.map(o => (o.id === previewOrder.id ? data.order : o)));
-      if (data.stock_restored) {
-        showToast(`Order #${previewOrder.code} cancelled and stock restored for ${data.restored_items?.length || 0} product(s)!`);
-      } else if (data.already_restored) {
-        showToast(`Order #${previewOrder.code} marked cancelled (stock was already restored earlier).`);
-      } else {
-        showToast(`Order #${previewOrder.code} cancelled without deleting order record.`);
-      }
-    } catch (e: any) {
-      showToast(`Error: ${e.message}`);
-    } finally {
-      setCancellingOrder(false);
     }
   };
 
@@ -541,6 +589,8 @@ export default function Orders() {
   const handleClosePreview = () => {
     setPreviewOrder(null);
     setLivePathaoData(null);
+    setLiveSteadfastData(null);
+    setRestoreStockOnSync(true);
     setSyncError(null);
   };
 
@@ -557,6 +607,7 @@ export default function Orders() {
         variation: vars[0] || 'Standard',
         price: Number(product.unit_price) || 0,
         quantity: 1,
+        thumbnail_url: product.thumbnail_url || null,
         available_variations: vars,
       },
     ]);
@@ -604,7 +655,7 @@ export default function Orders() {
     const hiddenElement = document.createElement('a');
     hiddenElement.href = csvUrl;
     hiddenElement.target = '_blank';
-    hiddenElement.download = `orders_${new Date().toISOString().split('T')[0]}.csv`;
+    hiddenElement.download = `orders_${getLocalDateString()}.csv`;
     hiddenElement.click();
   };
 
@@ -655,7 +706,7 @@ export default function Orders() {
 
       doc.setFont('HindSiliguri');
       doc.text("Orders Report", 14, 15);
-      doc.save(`orders_${new Date().toISOString().split('T')[0]}.pdf`);
+      doc.save(`orders_${getLocalDateString()}.pdf`);
     } catch (err) {
       console.error("Failed to generate PDF", err);
       toast('Failed to generate PDF. Please try again.', 'error');
@@ -697,15 +748,210 @@ export default function Orders() {
   // Courier names are identity, not state: keep them neutral so status colors stay meaningful.
   const providerTone = (_p: string): BadgeTone => 'neutral';
 
+  const [rowMenu, setRowMenu] = useState<{ order: any; top: number; left: number } | null>(null);
+  const rowMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!rowMenu) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (rowMenuRef.current && !rowMenuRef.current.contains(target) && !target?.closest('[data-row-menu-trigger]')) {
+        setRowMenu(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setRowMenu(null);
+    };
+    const onResize = () => setRowMenu(null);
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [rowMenu]);
+
+  const toggleRowMenu = (order: any, anchor: HTMLElement) => {
+    if (rowMenu && rowMenu.order.id === order.id) {
+      setRowMenu(null);
+      return;
+    }
+    const rect = anchor.getBoundingClientRect();
+    const menuWidth = 216;
+    const approxHeight = 252;
+    const openUp = rect.bottom + approxHeight > window.innerHeight - 12 && rect.top > approxHeight;
+    const top = openUp ? Math.max(8, rect.top - approxHeight) : rect.bottom + 4;
+    const left = Math.max(8, Math.min(window.innerWidth - menuWidth - 8, rect.right - menuWidth));
+    setRowMenu({ order, top, left });
+  };
+
+  const fetchOrderItemsForAction = async (orderId: number | string) => {
+    const res = await fetch(`/api/orders/${orderId}/items`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load order items');
+    return Array.isArray(data.items) ? data.items : [];
+  };
+
+  const handlePrintAction = async (order: any, mode: 'invoice' | 'thermal' | 'shipping_label') => {
+    setRowMenu(null);
+    try {
+      const items = await fetchOrderItemsForAction(order.id);
+      await printOrderDocument(order, items, mode);
+    } catch (err: any) {
+      toast(`Failed to print: ${err.message}`, 'error');
+    }
+  };
+
+  const handleDownloadInvoiceAction = async (order: any) => {
+    setRowMenu(null);
+    try {
+      const items = await fetchOrderItemsForAction(order.id);
+      await downloadOrderInvoicePdf(order, items);
+    } catch (err: any) {
+      toast(`Failed to download invoice: ${err.message}`, 'error');
+    }
+  };
+
+  const handlePaymentNotificationAction = async (order: any) => {
+    setRowMenu(null);
+    const { name, phone } = parseShippingAddress(order);
+    if (!phone || phone === 'Unknown') {
+      toast('Customer phone number is missing for this order.', 'error');
+      return;
+    }
+    const isPaid = String(order.payment_status || '').toLowerCase() === 'paid';
+    const message = isPaid
+      ? `Dear ${name}, we have received your payment for order #${order.code} (BDT ${Number(order.grand_total) || 0}). Thank you - Shakherhat`
+      : `Dear ${name}, payment of BDT ${Number(order.grand_total) || 0} for your order #${order.code} is pending. Thank you - Shakherhat`;
+
+    const ok = await confirm({
+      title: `Send Payment Notification to ${name}?`,
+      description: `SMS to ${phone}: "${message}"`,
+      confirmLabel: 'Send SMS',
+      tone: 'primary',
+    });
+    if (!ok) return;
+
+    try {
+      const res = await fetch('/api/customers/send-sms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mobile_number: phone, message }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to send SMS');
+      toast(`Payment notification sent to ${phone}.`);
+    } catch (err: any) {
+      toast(`SMS error: ${err.message}`, 'error');
+    }
+  };
+
+  const handleDeleteOrderAction = async (order: any) => {
+    setRowMenu(null);
+    const ok = await confirm({
+      title: `Delete order #${order.code}?`,
+      description: 'This permanently deletes the order and restores product stock if not already restored.',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!ok) return;
+
+    try {
+      const res = await fetch(`/api/orders/${order.id}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ restore_stock: true }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to delete order');
+      toast(
+        data.stock_restored
+          ? `Order #${order.code} deleted and item quantities restocked.`
+          : `Order #${order.code} deleted.`
+      );
+      refreshOrders();
+    } catch (err: any) {
+      toast(`Delete error: ${err.message}`, 'error');
+    }
+  };
+
+  const renderOrderChannelBadges = (order: any) => {
+    const isPos = String(order.order_from || '').trim().toLowerCase() === 'pos';
+    const rawSource = String(order.order_source || '').trim().toLowerCase();
+    const showSource = rawSource && rawSource !== 'null' && rawSource !== 'registered';
+    if (!isPos && !showSource) return null;
+
+    const sourceBadgeClass =
+      rawSource === 'whatsapp'
+        ? 'bg-emerald-500 text-white'
+        : rawSource === 'walkin'
+          ? 'bg-amber-400 text-slate-900'
+          : rawSource === 'facebook'
+            ? 'bg-sky-500 text-white'
+            : 'bg-surface-container-highest text-on-surface-variant';
+    const sourceLabel =
+      rawSource === 'whatsapp'
+        ? 'Whatsapp'
+        : rawSource === 'walkin'
+          ? 'Walkin'
+          : rawSource === 'facebook'
+            ? 'Facebook'
+            : rawSource.charAt(0).toUpperCase() + rawSource.slice(1);
+
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1">
+        {isPos && (
+          <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none bg-pink-500 text-white">
+            POS
+          </span>
+        )}
+        {showSource && (
+          <span className={cx('inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none', sourceBadgeClass)}>
+            {sourceLabel}
+          </span>
+        )}
+      </span>
+    );
+  };
+
   const renderRowActions = (order: any) => (
     <div className="flex items-center justify-end gap-0.5">
+      <Button variant="ghost" size="sm" iconOnly title="Order details" iconLeft="picture_as_pdf" onClick={() => navigate(`/orders/${order.id}`)} />
       <Button variant="ghost" size="sm" iconOnly title="Manage order & courier" iconLeft="visibility" onClick={() => openOrderModal(order, 'courier')} />
       <Button variant="ghost" size="sm" iconOnly title="Edit items" iconLeft="edit_note" onClick={() => openOrderModal(order, 'items')} />
       <Button variant="ghost" size="sm" iconOnly title="Sync courier status" iconLeft="sync" onClick={() => handleRowSync(order)} />
+      <Button
+        variant="ghost"
+        size="sm"
+        iconOnly
+        data-row-menu-trigger="true"
+        title="More actions"
+        aria-haspopup="menu"
+        aria-expanded={rowMenu?.order.id === order.id}
+        iconLeft="more_vert"
+        onClick={(e) => {
+          e.stopPropagation();
+          toggleRowMenu(order, e.currentTarget);
+        }}
+      />
     </div>
   );
 
   const previewInfo = previewOrder ? parseShippingAddress(previewOrder) : null;
+
+  const restoreStockSyncCheckbox = (
+    <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-error/25 bg-error/[0.04] p-3 text-xs text-on-surface-variant">
+      <input
+        type="checkbox"
+        checked={restoreStockOnSync}
+        onChange={(e) => setRestoreStockOnSync(e.target.checked)}
+        className="mt-0.5 rounded border-outline-variant text-primary focus:ring-primary"
+      />
+      <span>Put the ordered quantities back into product stock. The order itself is kept for reports.</span>
+    </label>
+  );
 
   return (
     <div className="space-y-6">
@@ -737,7 +983,6 @@ export default function Orders() {
               <option>All Couriers</option>
               <option>Pathao</option>
               <option>Steadfast</option>
-              <option>RedX</option>
               <option>Unassigned</option>
             </select>
           </div>
@@ -831,9 +1076,12 @@ export default function Orders() {
                         <input type="checkbox" aria-label={`Select order ${order.code}`} checked={selectedOrders.has(i)} onChange={() => toggleSelectOrder(i)} />
                       </td>
                       <td>
-                        <button type="button" onClick={() => openOrderModal(order, 'courier')} className="ui-kbd-id font-medium text-primary hover:underline">
-                          {order.code}
-                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button type="button" onClick={() => openOrderModal(order, 'courier')} className="ui-kbd-id font-medium text-primary hover:underline">
+                            {order.code}
+                          </button>
+                          {renderOrderChannelBadges(order)}
+                        </div>
                         {courier.consignmentId && (
                           <div className="mt-0.5 text-xs text-on-surface-variant">
                             {courier.provider} · <span className="ui-kbd-id">{courier.consignmentId}</span>
@@ -885,9 +1133,12 @@ export default function Orders() {
                       <input type="checkbox" className="mt-1" aria-label={`Select order ${order.code}`} checked={selectedOrders.has(i)} onChange={() => toggleSelectOrder(i)} />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-start justify-between gap-3">
-                          <button type="button" onClick={() => openOrderModal(order, 'courier')} className="ui-kbd-id text-left font-medium text-primary">
-                            {order.code}
-                          </button>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button type="button" onClick={() => openOrderModal(order, 'courier')} className="ui-kbd-id text-left font-medium text-primary">
+                              {order.code}
+                            </button>
+                            {renderOrderChannelBadges(order)}
+                          </div>
                           <span className="font-semibold tabular-nums text-on-surface">{formatBDT(order.grand_total)}</span>
                         </div>
                         <p className="mt-1 truncate text-sm font-medium text-on-surface">{name}</p>
@@ -986,6 +1237,7 @@ export default function Orders() {
             <>
               Total <span className="font-semibold tabular-nums text-on-surface">{formatBDT(previewOrder.grand_total)}</span>
               {previewInfo && <> · {previewInfo.name}</>}
+              {previewOrder.created_at && <> · <span className="tabular-nums">{formatLocalDateTime(previewOrder.created_at)}</span></>}
             </>
           )
         }
@@ -1025,6 +1277,19 @@ export default function Orders() {
                   previewOrder.pathao_consignment_id && (
                     <Button variant="primary" iconLeft="sync" onClick={handleSyncPathao} isLoading={syncingPathao} loadingText="Syncing…">
                       Sync Pathao status
+                    </Button>
+                  )
+                ))}
+              {modalTab === 'courier' &&
+                selectedCourierProvider === 'steadfast' &&
+                (liveSteadfastData ? (
+                  <Button variant="primary" iconLeft="check" onClick={handleUpdateSteadfast} isLoading={updatingSteadfast} loadingText="Updating…">
+                    Update Steadfast status
+                  </Button>
+                ) : (
+                  (previewOrder.steadfast_consignment_id || previewOrder.steadfast_tracking_code) && (
+                    <Button variant="primary" iconLeft="sync" onClick={handleSyncSteadfast} isLoading={syncingSteadfast} loadingText="Syncing…">
+                      Sync Steadfast status
                     </Button>
                   )
                 ))}
@@ -1069,36 +1334,24 @@ export default function Orders() {
                   </div>
                   <div className="space-y-2 border-t border-outline-variant p-4">
                     <label className="ui-label" htmlFor="manual-status">Update order status</label>
-                    <div className="flex gap-2">
-                      <select id="manual-status" value={manualOrderStatus} onChange={(e) => setManualOrderStatus(e.target.value)} className="ui-input flex-1">
-                        <option value="pending">Pending</option>
-                        <option value="confirmed">Confirmed</option>
-                        <option value="picked_up">Picked Up</option>
-                        <option value="on_the_way">On The Way</option>
-                        <option value="delivered">Delivered</option>
-                        <option value="cancelled">Cancelled</option>
-                      </select>
-                      <Button variant="outline" isLoading={savingStatus} onClick={handleApplyStatusUpdate}>Apply</Button>
-                    </div>
-                  </div>
-                  <div className="space-y-3 rounded-b-xl border-t border-outline-variant bg-error/[0.03] p-4">
-                    <label className="flex items-start gap-2.5 text-[13px] text-on-surface-variant">
-                      <input type="checkbox" className="mt-0.5" checked={restoreStockOnCancel} onChange={(e) => setRestoreStockOnCancel(e.target.checked)} />
-                      <span>
-                        Put the ordered quantities back into product stock. The order itself is kept for reports.
-                      </span>
-                    </label>
-                    <Button
-                      variant="outline"
-                      fullWidth
-                      iconLeft="restore"
-                      isLoading={cancellingOrder}
-                      loadingText="Cancelling…"
-                      onClick={handleCancelOrderRestoreStock}
-                      className="!border-error/40 !text-error hover:!bg-error/8"
-                    >
-                      {restoreStockOnCancel ? 'Cancel order & restore stock' : 'Cancel order'}
-                    </Button>
+                    {['delivered', 'cancelled'].includes(String(previewOrder.delivery_status || '').toLowerCase()) ? (
+                      <div className="flex h-9 items-center justify-between rounded-lg border border-outline-variant bg-surface-container px-3 text-xs font-medium text-on-surface-muted">
+                        <span>{prettyStatus(previewOrder.delivery_status)} (locked)</span>
+                        <Icon name="lock" size={14} className="text-on-surface-muted" />
+                      </div>
+                    ) : (
+                      <div className="flex gap-2">
+                        <select id="manual-status" value={manualOrderStatus} onChange={(e) => setManualOrderStatus(e.target.value)} className="ui-input flex-1">
+                          <option value="pending">Pending</option>
+                          <option value="confirmed">Confirmed</option>
+                          <option value="picked_up">Picked Up</option>
+                          <option value="on_the_way">On The Way</option>
+                          <option value="delivered">Delivered</option>
+                          <option value="cancelled">Cancelled</option>
+                        </select>
+                        <Button variant="outline" isLoading={savingStatus} onClick={handleApplyStatusUpdate}>Apply</Button>
+                      </div>
+                    )}
                   </div>
                 </div>
               </section>
@@ -1151,45 +1404,86 @@ export default function Orders() {
                   {syncError && <InlineAlert tone="error" title="Sync error">{syncError}</InlineAlert>}
 
                   {livePathaoData && (
-                    <div className="rounded-xl border border-success/30 bg-success/[0.06] px-4">
-                      <p className="flex items-center gap-1.5 pt-3 text-xs font-semibold text-success">
-                        <Icon name="check_circle" size={14} /> Live data from Pathao — review, then update
-                      </p>
-                      <div className="divide-y divide-success/15">
-                        <KeyValue label="Live status"><StatusBadge status={livePathaoData.order_status} /></KeyValue>
-                        {livePathaoData.payment_status && <KeyValue label="Payment">{prettyStatus(livePathaoData.payment_status)}</KeyValue>}
-                        {livePathaoData.delivery_fee !== undefined && (
-                          <KeyValue label="Fee"><span className="tabular-nums">{formatBDT(livePathaoData.delivery_fee)}</span></KeyValue>
-                        )}
+                    <>
+                      <div className="rounded-xl border border-success/30 bg-success/[0.06] px-4">
+                        <p className="flex items-center gap-1.5 pt-3 text-xs font-semibold text-success">
+                          <Icon name="check_circle" size={14} /> Live data from Pathao — review, then update
+                        </p>
+                        <div className="divide-y divide-success/15">
+                          <KeyValue label="Live status"><StatusBadge status={livePathaoData.order_status} /></KeyValue>
+                          {livePathaoData.payment_status && <KeyValue label="Payment">{prettyStatus(livePathaoData.payment_status)}</KeyValue>}
+                          {livePathaoData.delivery_fee !== undefined && (
+                            <KeyValue label="Fee"><span className="tabular-nums">{formatBDT(livePathaoData.delivery_fee)}</span></KeyValue>
+                          )}
+                        </div>
                       </div>
-                    </div>
+                      {isPathaoCancelLive && restoreStockSyncCheckbox}
+                    </>
                   )}
                 </div>
               ) : (
                 <div className="space-y-3">
-                  <div className="divide-y divide-outline-variant rounded-xl border border-outline-variant px-4">
-                    <KeyValue label="Steadfast status"><StatusBadge status={previewOrder.steadfast_status || 'Not synced'} /></KeyValue>
-                    {previewOrder.steadfast_tracking_code && (
-                      <KeyValue label="Tracking code"><span className="ui-kbd-id text-primary">{previewOrder.steadfast_tracking_code}</span></KeyValue>
-                    )}
-                  </div>
-                  <div className="rounded-xl border border-outline-variant p-4">
-                    <label className="ui-label" htmlFor="sf-id">Consignment ID or tracking code</label>
-                    <div className="flex gap-2">
-                      <input
-                        id="sf-id"
-                        type="text"
-                        value={steadfastConsignmentInput}
-                        onChange={(e) => setSteadfastConsignmentInput(e.target.value)}
-                        placeholder="Steadfast ID / tracking"
-                        className="ui-input ui-kbd-id flex-1"
-                      />
-                      <Button variant="primary" iconLeft="sync" isLoading={syncingSteadfast} onClick={handleSyncSteadfast}>
-                        Sync
-                      </Button>
+                  {!previewOrder.steadfast_consignment_id && !previewOrder.steadfast_tracking_code && (
+                    <div className="rounded-xl border border-outline-variant p-4">
+                      <label className="ui-label" htmlFor="sf-id">Attach an existing Steadfast consignment ID</label>
+                      <div className="flex gap-2">
+                        <input
+                          id="sf-id"
+                          type="text"
+                          value={steadfastConsignmentInput}
+                          onChange={(e) => setSteadfastConsignmentInput(e.target.value)}
+                          placeholder="e.g. 323194045"
+                          className="ui-input ui-kbd-id flex-1"
+                        />
+                        <Button
+                          variant="primary"
+                          onClick={handleManualSteadfastConsignment}
+                          isLoading={savingSteadfastConsignment}
+                          loadingText="Saving…"
+                          disabled={!steadfastConsignmentInput}
+                        >
+                          Attach
+                        </Button>
+                      </div>
+                      {previewOrder.delivery_status === 'pending' && (
+                        <p className="ui-hint">Or book a new consignment with “Send to Steadfast” below.</p>
+                      )}
                     </div>
-                  </div>
+                  )}
+
+                  {(previewOrder.steadfast_consignment_id || previewOrder.steadfast_tracking_code || previewOrder.steadfast_status) && (
+                    <div className="divide-y divide-outline-variant rounded-xl border border-outline-variant px-4">
+                      {previewOrder.steadfast_consignment_id && (
+                        <KeyValue label="Consignment ID"><span className="ui-kbd-id text-primary">{previewOrder.steadfast_consignment_id}</span></KeyValue>
+                      )}
+                      <KeyValue label="Steadfast status"><StatusBadge status={previewOrder.steadfast_status || 'Not synced'} /></KeyValue>
+                      {previewOrder.steadfast_tracking_code && (
+                        <KeyValue label="Tracking code"><span className="ui-kbd-id text-primary">{previewOrder.steadfast_tracking_code}</span></KeyValue>
+                      )}
+                    </div>
+                  )}
+
                   {syncError && <InlineAlert tone="error" title="Steadfast error">{syncError}</InlineAlert>}
+
+                  {liveSteadfastData && (
+                    <>
+                      <div className="rounded-xl border border-success/30 bg-success/[0.06] px-4">
+                        <p className="flex items-center gap-1.5 pt-3 text-xs font-semibold text-success">
+                          <Icon name="check_circle" size={14} /> Live data from Steadfast — review, then update
+                        </p>
+                        <div className="divide-y divide-success/15">
+                          <KeyValue label="Live status"><StatusBadge status={liveSteadfastData.live_status} /></KeyValue>
+                          <KeyValue label="Order status"><StatusBadge status={liveSteadfastData.mapped?.delivery_status} /></KeyValue>
+                          <KeyValue label="Payment">
+                            {liveSteadfastData.mapped?.payment_status === 'paid'
+                              ? 'Paid'
+                              : `No change (${prettyStatus(previewOrder.payment_status)})`}
+                          </KeyValue>
+                        </div>
+                      </div>
+                      {isSteadfastCancelLive && restoreStockSyncCheckbox}
+                    </>
+                  )}
                 </div>
               )}
             </section>
@@ -1210,8 +1504,9 @@ export default function Orders() {
                       key={prod.id}
                       type="button"
                       onClick={() => handleAddItemToOrder(prod)}
-                      className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-outline-variant bg-surface px-3 py-1 text-xs font-medium text-on-surface transition-colors hover:border-primary/40 hover:bg-primary-soft"
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-outline-variant bg-surface py-1 pl-1.5 pr-3 text-xs font-medium text-on-surface transition-colors hover:border-primary/40 hover:bg-primary-soft"
                     >
+                      <ProductThumb src={prod.thumbnail_url} alt="" size="xs" className="rounded-full" />
                       <Icon name="add" size={13} className="text-primary" />
                       <span className="truncate">{prod.name}</span>
                       <span className="tabular-nums text-on-surface-variant">{formatBDT(prod.unit_price)}</span>
@@ -1244,7 +1539,12 @@ export default function Orders() {
                   ) : (
                     editableItems.map((item) => (
                       <tr key={item.id}>
-                        <td className="max-w-[220px] font-medium">{item.name}</td>
+                        <td className="max-w-[240px] font-medium">
+                          <div className="flex items-center gap-2.5">
+                            <ProductThumb src={item.thumbnail_url} alt={item.name} size="sm" />
+                            <span className="line-clamp-2 min-w-0">{item.name}</span>
+                          </div>
+                        </td>
                         <td>
                           <select
                             aria-label={`Variation for ${item.name}`}
@@ -1313,6 +1613,73 @@ export default function Orders() {
           </div>
         )}
       </Modal>
+
+      {rowMenu &&
+        createPortal(
+          <div
+            ref={rowMenuRef}
+            role="menu"
+            style={{ top: rowMenu.top, left: rowMenu.left }}
+            className="fixed z-[200] w-[216px] overflow-hidden rounded-xl border border-outline-variant bg-surface-raised p-1.5 shadow-lg"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => handlePrintAction(rowMenu.order, 'invoice')}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-on-surface transition-colors hover:bg-surface-container"
+            >
+              <Icon name="printer" size={15} className="text-on-surface-variant" />
+              <span>Print</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => handleDownloadInvoiceAction(rowMenu.order)}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-on-surface transition-colors hover:bg-surface-container"
+            >
+              <Icon name="download" size={15} className="text-on-surface-variant" />
+              <span>Download Invoice</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => handlePrintAction(rowMenu.order, 'thermal')}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-on-surface transition-colors hover:bg-surface-container"
+            >
+              <Icon name="download" size={15} className="text-on-surface-variant" />
+              <span>Print Thermal Invoice</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => handlePrintAction(rowMenu.order, 'shipping_label')}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-on-surface transition-colors hover:bg-surface-container"
+            >
+              <Icon name="download" size={15} className="text-on-surface-variant" />
+              <span>Print Shipping Label</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => handlePaymentNotificationAction(rowMenu.order)}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-on-surface transition-colors hover:bg-surface-container"
+            >
+              <Icon name="notifications" size={15} className="text-on-surface-variant" />
+              <span>Payment Notification</span>
+            </button>
+            <div className="my-1 border-t border-outline-variant/60" />
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => handleDeleteOrderAction(rowMenu.order)}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-error transition-colors hover:bg-error/[0.08]"
+            >
+              <Icon name="delete" size={15} className="text-error" />
+              <span>Delete</span>
+            </button>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

@@ -35,7 +35,7 @@ This project connects to an existing Active eCommerce MySQL database alongside a
   - **No new tables are created in MySQL.**
   - **Write operations** are strictly restricted to `products`, `orders`, and `order_details`.
   - Supporting tables (`users`, `addresses`, `categories`, `product_stocks`, `uploads`, etc.) are accessed **read-only**.
-- **SQLite (`pathao_logs.sqlite`):**
+- **SQLite (`management_logs.sqlite`):**
   - Automatically initialized on server startup ([`src/server/sqlite.ts`](src/server/sqlite.ts)).
   - Stores `sessions`, `app_settings`, `theme_settings`, `pathao_credentials`, `pathao_api_logs`, `courier_configs`, `order_stock_events`, `order_item_edit_history`, `order_expenses`, `operating_expenses`, `product_purchases`, and `sms_campaigns`.
 

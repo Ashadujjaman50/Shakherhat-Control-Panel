@@ -1,7 +1,7 @@
 import express from 'express';
 import pool from '../db.js';
 import { getDb } from '../sqlite.js';
-import { normalizePhone, parseShippingJson } from '../utils/orderParsers.js';
+import { getLocalDateString, normalizePhone, parseShippingJson } from '../utils/orderParsers.js';
 import { getSmsGatewayCredentials } from '../utils/steadfastConfig.js';
 
 const router = express.Router();
@@ -70,7 +70,8 @@ router.get('/directory', async (req, res) => {
         ['return', 'returned', 'paid return'].includes(ps) ||
         ['return', 'returned', 'cancelled'].includes(ss);
 
-      const orderDate = o.created_at ? String(o.created_at).slice(0, 10) : '';
+      const createdDate = o.created_at ? new Date(o.created_at) : null;
+      const orderDate = createdDate && !Number.isNaN(createdDate.getTime()) ? getLocalDateString(createdDate) : '';
       const existing = map.get(phone);
 
       if (existing) {

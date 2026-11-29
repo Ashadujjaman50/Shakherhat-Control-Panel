@@ -1,12 +1,12 @@
 import React from 'react';
 import {
-  Activity, ArrowLeftRight, ArrowRight, Banknote, Bike, Boxes, CalendarDays, Check, ChevronDown,
+  Activity, ArrowLeftRight, ArrowRight, Banknote, Bell, Bike, Boxes, CalendarDays, Check, ChevronDown,
   ChevronLeft, ChevronRight, Circle, CircleAlert, CircleCheck, CircleCheckBig, CircleX, Clock, Copy,
   Database, Download, Ellipsis, ExternalLink, Eye, EyeOff, FileText, Inbox, Info, LayoutDashboard,
-  ListChecks, LoaderCircle, Lock, LogOut, Mail, MapPin, Menu, MessageSquare, Minus, Monitor, Moon,
-  Package, PackagePlus, Palette, PencilLine, Phone, PlugZap, Plus, Receipt, RefreshCw, RotateCcw, Save,
+  ListChecks, LoaderCircle, Lock, LogOut, Mail, MapPin, Menu, MessageSquare, Minus, Monitor, Moon, MoreVertical,
+  Package, PackagePlus, Palette, PencilLine, Phone, PlugZap, Plus, Printer, Receipt, RefreshCw, RotateCcw, Save,
   Search, Send, Settings, ShoppingBag, ShoppingCart, Store, Sun, Trash2, TrendingDown, TrendingUp,
-  TriangleAlert, Truck, Undo2, User, UserPlus, Users, UserSearch, Wallet, X,
+  TriangleAlert, Truck, Undo2, Upload, User, UserPlus, Users, UserSearch, Wallet, X,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -26,6 +26,8 @@ const ICONS: Record<string, LucideIcon> = {
   settings: Settings,
   menu: Menu,
   more: Ellipsis,
+  more_vert: MoreVertical,
+  notifications: Bell,
 
   // Actions
   add: Plus,
@@ -76,6 +78,7 @@ const ICONS: Record<string, LucideIcon> = {
   payments: Banknote,
   pending_actions: Clock,
   picture_as_pdf: FileText,
+  printer: Printer,
   receipt_long: Receipt,
   shopping_bag: ShoppingBag,
   sms: MessageSquare,
@@ -91,6 +94,7 @@ const ICONS: Record<string, LucideIcon> = {
   user: User,
   phone: Phone,
   location: MapPin,
+  upload: Upload,
 };
 
 export interface IconProps extends Omit<React.SVGProps<SVGSVGElement>, 'ref'> {

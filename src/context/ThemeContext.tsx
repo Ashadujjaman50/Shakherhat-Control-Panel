@@ -1,9 +1,8 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 
-/** Resolved, painted theme. */
+/** Active theme mode. */
 export type Theme = 'light' | 'dark';
-/** What the user picked. "system" follows the OS setting. */
-export type ThemePreference = 'light' | 'dark' | 'system';
+export type ThemePreference = Theme;
 
 export interface ThemeColors {
   primary_color: string;
@@ -45,16 +44,16 @@ export const DEFAULT_LIGHT_COLORS: ThemeColors = {
 export const DEFAULT_DARK_COLORS: ThemeColors = {
   primary_color: '#7C49AE',
   secondary_color: '#FF6B0B',
-  sidebar_color: '#1B1820',
-  header_color: '#17141C',
-  background_color: '#17141C',
-  surface_color: '#211D27',
-  card_border_color: '#39313F',
-  sidebar_border_color: '#39313F',
-  header_border_color: '#39313F',
-  text_color: '#F7F4FA',
-  success_color: '#4ADE80',
-  warning_color: '#FBBF24',
+  sidebar_color: '#1E293B',
+  header_color: '#1E293B',
+  background_color: '#0F172A',
+  surface_color: '#1E293B',
+  card_border_color: '#334155',
+  sidebar_border_color: '#334155',
+  header_border_color: '#334155',
+  text_color: '#F8FAFC',
+  success_color: '#34D399',
+  warning_color: '#F59E0B',
   danger_color: '#F87171',
   info_color: '#60A5FA',
 };
@@ -67,8 +66,8 @@ const STORAGE = {
   dark: 'dark_theme_colors',
   version: 'sh_theme_version',
 };
-/** Bumped when the brand design system changed; older custom palettes are discarded once. */
-const THEME_VERSION = '2';
+/** Bumped when the brand design system changed; older dark palettes are migrated once. */
+const THEME_VERSION = '3';
 
 export function sanitizeThemeColors(parsed: any, defaults: ThemeColors): ThemeColors {
   if (!parsed || typeof parsed !== 'object') return { ...defaults };
@@ -154,13 +153,10 @@ export function applyCssVariables(colors: ThemeColors, mode: Theme = 'light') {
 function readPreference(): ThemePreference {
   try {
     const v = localStorage.getItem(STORAGE.preference);
-    if (v === 'light' || v === 'dark' || v === 'system') return v;
+    if (v === 'dark') return 'dark';
+    if (v === 'system') localStorage.setItem(STORAGE.preference, 'light');
   } catch {}
-  return 'system';
-}
-
-function systemTheme(): Theme {
-  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  return 'light';
 }
 
 function readColors(key: string, defaults: ThemeColors): ThemeColors {
@@ -185,13 +181,12 @@ function migrateOnce(): Promise<boolean> {
       migration = Promise.resolve(true);
       return migration;
     }
-    localStorage.removeItem(STORAGE.light);
     localStorage.removeItem(STORAGE.dark);
   } catch {}
   migration = fetch('/api/settings/theme/reset', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({}),
+    body: JSON.stringify({ targetTheme: 'dark' }),
   })
     .then((res) => {
       if (res.ok) localStorage.setItem(STORAGE.version, THEME_VERSION);
@@ -204,7 +199,7 @@ function migrateOnce(): Promise<boolean> {
 interface ThemeContextType {
   /** Resolved theme currently painted. */
   theme: Theme;
-  /** User preference (light / dark / system). */
+  /** User preference (light / dark). */
   preference: ThemePreference;
   setPreference: (p: ThemePreference) => void;
   toggleTheme: () => void;
@@ -223,22 +218,12 @@ const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [preference, setPreferenceState] = useState<ThemePreference>(readPreference);
-  const [systemPref, setSystemPref] = useState<Theme>(systemTheme);
-  const theme: Theme = preference === 'system' ? systemPref : preference;
+  const theme: Theme = preference;
 
   const [lightColors, setLightColors] = useState<ThemeColors>(() => readColors(STORAGE.light, DEFAULT_LIGHT_COLORS));
   const [darkColors, setDarkColors] = useState<ThemeColors>(() => readColors(STORAGE.dark, DEFAULT_DARK_COLORS));
   const [isLoading, setIsLoading] = useState(true);
   const firstPaint = useRef(true);
-
-  // Follow OS changes while in "system" mode
-  useEffect(() => {
-    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
-    if (!mq) return;
-    const onChange = () => setSystemPref(mq.matches ? 'dark' : 'light');
-    mq.addEventListener?.('change', onChange);
-    return () => mq.removeEventListener?.('change', onChange);
-  }, []);
 
   // Paint: dark class, color-scheme meta, custom overrides; animate only after first paint
   useEffect(() => {
@@ -251,7 +236,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     root.classList.toggle('dark', theme === 'dark');
     applyCssVariables(theme === 'dark' ? darkColors : lightColors, theme);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', theme === 'dark' ? '#17141C' : '#F7F5FA');
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0F172A' : '#F7F5FA');
   }, [theme, lightColors, darkColors]);
 
   // Initial sync with server-stored settings (SQLite)

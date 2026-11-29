@@ -8,7 +8,7 @@ import {
 import type { BadgeTone } from '../components/ui/primitives.js';
 import { useFeedback } from '../components/ui/feedback.js';
 import { MoneyField } from '../components/ui/inputs.js';
-import { formatBDT } from '../utils/orderHelpers.js';
+import { formatBDT, getLocalDateString } from '../utils/orderHelpers.js';
 
 interface OperatingExpense {
   id: number;
@@ -41,7 +41,7 @@ export default function Accounts() {
   const [expCategory, setExpCategory] = useState('Packaging');
   const [expDesc, setExpDesc] = useState('');
   const [expAmount, setExpAmount] = useState('');
-  const [expDate, setExpDate] = useState(new Date().toISOString().slice(0, 10));
+  const [expDate, setExpDate] = useState(() => getLocalDateString());
   const [saving, setSaving] = useState(false);
   const { confirm } = useFeedback();
 

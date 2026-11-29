@@ -94,10 +94,10 @@ export default function Dashboard() {
   const grossRevenue = pnlSummary ? pnlSummary.gross_sales : deliveredOrders.reduce((sum, o) => sum + (Number(o.grand_total) || 0), 0);
   const totalCourierFees = pnlSummary
     ? pnlSummary.total_courier_fees
-    : rangeFilteredOrders.reduce((sum, o) => sum + (Number(o.pathao_delivery_fee) || 0) + (Number(o.redx_charge) || 0), 0);
+    : rangeFilteredOrders.reduce((sum, o) => sum + (Number(o.pathao_delivery_fee) || 0), 0);
   const returnLoss = pnlSummary
     ? pnlSummary.return_loss_total
-    : cancelledOrReturnedOrders.reduce((sum, o) => sum + (Number(o.pathao_delivery_fee) || 0) + (Number(o.redx_charge) || 0), 0);
+    : cancelledOrReturnedOrders.reduce((sum, o) => sum + (Number(o.pathao_delivery_fee) || 0), 0);
   const estPackagingCost = pnlSummary
     ? pnlSummary.total_packaging_cost
     : rangeFilteredOrders.filter((o) => o.delivery_status?.toLowerCase() !== 'pending').length * 15;

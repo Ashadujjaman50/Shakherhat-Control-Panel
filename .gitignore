@@ -7,8 +7,9 @@ coverage/
 .env*
 !.env.example
 *.sqlite
+*.sqlite*
 *.sqlite3
-pathao_logs.sqlite*
+management_logs.sqlite*
 *.sql
 .antigravity/
 API guide _ Merchant Dashboard _ Steadfast Courier Limited.pdf

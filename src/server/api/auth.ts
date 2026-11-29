@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { getDb } from '../sqlite.js';
 import pool from '../db.js';
+import { buildUploadUrl } from '../utils/orderParsers.js';
 
 const router = express.Router();
 
@@ -14,12 +15,7 @@ async function getAvatarUrl(connection: any, avatarOriginalId: any) {
       [avatarOriginalId]
     );
     if (uploadRows.length > 0 && uploadRows[0].file_name) {
-      const fileName = uploadRows[0].file_name;
-      if (fileName.startsWith('http://') || fileName.startsWith('https://')) {
-        return fileName;
-      }
-      const cleanPath = fileName.startsWith('/') ? fileName.slice(1) : fileName;
-      return `https://shakherhat.com/public/${cleanPath}`;
+      return buildUploadUrl(uploadRows[0].file_name);
     }
   } catch (e) {
     console.error("Error fetching user avatar from uploads table:", e);

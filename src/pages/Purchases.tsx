@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import Button from '../components/ui/Button.js';
 import {
-  Card, EmptyState, Field, Modal, PageHeader, SearchInput, StatCard, TableSkeleton, Tabs,
+  Card, EmptyState, Field, Modal, PageHeader, ProductThumb, SearchInput, StatCard, TableSkeleton, Tabs,
 } from '../components/ui/primitives.js';
 import { useFeedback } from '../components/ui/feedback.js';
 import { MoneyField } from '../components/ui/inputs.js';
-import { formatBDT } from '../utils/orderHelpers.js';
+import { formatBDT, getLocalDateString } from '../utils/orderHelpers.js';
 
 interface PurchaseEntry {
   id: number;
@@ -18,6 +18,7 @@ interface PurchaseEntry {
   unit_cost: number;
   total_cost: number;
   note: string;
+  thumbnail_url?: string | null;
 }
 
 interface ProductSummaryRow {
@@ -28,6 +29,7 @@ interface ProductSummaryRow {
   totalCost: number;
   lastDate: string;
   lastCost: number;
+  thumbnail_url?: string | null;
 }
 
 export default function Purchases() {
@@ -45,7 +47,7 @@ export default function Purchases() {
   const [supplier, setSupplier] = useState('');
   const [qty, setQty] = useState('10');
   const [unitCost, setUnitCost] = useState('0');
-  const [purchaseDate, setPurchaseDate] = useState(new Date().toISOString().slice(0, 10));
+  const [purchaseDate, setPurchaseDate] = useState(() => getLocalDateString());
   const [syncMysqlStock, setSyncMysqlStock] = useState(true);
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
@@ -217,7 +219,12 @@ export default function Purchases() {
                   filteredPurchases.map((p) => (
                     <tr key={p.id}>
                       <td className="whitespace-nowrap tabular-nums text-on-surface-variant">{p.purchase_date}</td>
-                      <td className="font-medium">{p.product_name}</td>
+                      <td className="font-medium">
+                        <div className="flex items-center gap-2.5">
+                          <ProductThumb src={p.thumbnail_url} alt={p.product_name} size="sm" />
+                          <span>{p.product_name}</span>
+                        </div>
+                      </td>
                       <td className="text-on-surface-variant">{p.variation || 'Standard'}</td>
                       <td>{p.supplier}</td>
                       <td className="num font-semibold">{p.qty}</td>
@@ -248,7 +255,12 @@ export default function Purchases() {
               <tbody>
                 {filteredSummary.map((s) => (
                   <tr key={`${s.product_id}-${s.name}`}>
-                    <td className="font-medium">{s.name}</td>
+                    <td className="font-medium">
+                      <div className="flex items-center gap-2.5">
+                        <ProductThumb src={s.thumbnail_url} alt={s.name} size="sm" />
+                        <span>{s.name}</span>
+                      </div>
+                    </td>
                     <td className="num">{s.count}×</td>
                     <td className="num">{s.totalQty} pcs</td>
                     <td className="num">{formatBDT(s.totalQty > 0 ? s.totalCost / s.totalQty : 0)}</td>
@@ -299,13 +311,20 @@ export default function Purchases() {
       >
         <div className="space-y-4">
           <Field label="Product" htmlFor="pp-product">
-            <select id="pp-product" value={selectedProductId} onChange={(e) => handleProductPick(Number(e.target.value))} className="ui-input">
-              {catalogProducts.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} (Stock: {c.current_stock})
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center gap-3">
+              <ProductThumb
+                src={catalogProducts.find((c) => Number(c.id) === Number(selectedProductId))?.thumbnail_url}
+                alt=""
+                size="md"
+              />
+              <select id="pp-product" value={selectedProductId} onChange={(e) => handleProductPick(Number(e.target.value))} className="ui-input flex-1">
+                {catalogProducts.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} (Stock: {c.current_stock})
+                  </option>
+                ))}
+              </select>
+            </div>
           </Field>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field label="Variation" hint="Optional" htmlFor="pp-var">

@@ -50,7 +50,6 @@ const MOBILE_TABS = ['/dashboard', '/orders', '/pos', '/accounts'];
 const THEME_OPTIONS: { key: ThemePreference; label: string; icon: string }[] = [
   { key: 'light', label: 'Light', icon: 'light_mode' },
   { key: 'dark', label: 'Dark', icon: 'dark_mode' },
-  { key: 'system', label: 'System', icon: 'system_mode' },
 ];
 
 /** Small popover menu with outside-click + Escape handling. */
@@ -108,14 +107,18 @@ function NavList({ isActive, onNavigate }: { isActive: (to: string) => boolean; 
                     className={cx(
                       'group relative flex h-10 items-center gap-3 rounded-lg px-3 text-sm font-medium transition-colors duration-150',
                       active
-                        ? 'bg-primary-soft text-on-primary-soft dark:text-on-surface'
-                        : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface'
+                        ? 'bg-brand text-on-brand font-semibold shadow-xs'
+                        : 'text-on-surface-variant hover:bg-primary-soft hover:text-on-primary-soft dark:hover:text-on-surface'
                     )}
                   >
                     <Icon
                       name={item.icon}
                       size={18}
-                      className={active ? 'text-primary' : 'text-on-surface-muted group-hover:text-on-surface-variant'}
+                      className={
+                        active
+                          ? 'text-on-brand'
+                          : 'text-on-surface-muted group-hover:text-primary'
+                      }
                     />
                     <span className="truncate">{item.label}</span>
                   </Link>
@@ -136,14 +139,15 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const { logout, user } = useAuth();
   const { preference, setPreference, theme } = useTheme();
   const [profileOpen, setProfileOpen] = useState(false);
-  const [themeOpen, setThemeOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const profileRef = useDismiss(profileOpen, () => setProfileOpen(false));
-  const themeRef = useDismiss(themeOpen, () => setThemeOpen(false));
 
-  const isActive = (to: string) => (to === '/dashboard' ? path === '/dashboard' || path === '/' : path === to);
+  const isActive = (to: string) =>
+    to === '/dashboard' ? path === '/dashboard' || path === '/' : path === to || path.startsWith(`${to}/`);
   const current = ALL_ITEMS.find((i) => isActive(i.to));
+  const pageTitle = path.startsWith('/orders/') ? 'Order Details' : current?.title || 'Dashboard';
+  const isFullWidthPage = path === '/pos';
 
   // Close the drawer on navigation and lock scroll while open
   useEffect(() => setMobileMenuOpen(false), [path]);
@@ -162,10 +166,10 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   }, [mobileMenuOpen]);
 
   useEffect(() => {
-    document.title = current ? `${current.title} · Shakherhat` : 'Shakherhat Control Panel';
-  }, [current]);
+    document.title = path.startsWith('/orders/') ? 'Order Details · Shakherhat' : current ? `${current.title} · Shakherhat` : 'Shakherhat Control Panel';
+  }, [current, path]);
 
-  const themeIcon = preference === 'system' ? 'system_mode' : theme === 'dark' ? 'dark_mode' : 'light_mode';
+  const themeIcon = theme === 'dark' ? 'dark_mode' : 'light_mode';
 
   return (
     <div className="min-h-dvh bg-background text-on-surface">
@@ -178,7 +182,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
       {/* ---------------- Desktop sidebar ---------------- */}
       <aside
-        className="fixed inset-y-0 left-0 z-40 hidden w-[256px] flex-col border-r bg-sidebar lg:flex"
+        className="fixed inset-y-0 left-0 z-40 hidden w-[256px] flex-col border-r bg-sidebar lg:flex print:hidden"
         style={{ borderColor: 'var(--sidebar-border-color, var(--color-outline-variant))' }}
       >
         <div className="flex h-16 items-center px-5">
@@ -203,7 +207,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             </div>
             <div className="border-t border-outline-variant p-4">
               <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-on-surface-muted">Appearance</p>
-              <div className="grid grid-cols-3 gap-1 rounded-lg border border-outline-variant bg-surface-container-low p-0.5">
+              <div className="grid grid-cols-2 gap-1 rounded-lg border border-outline-variant bg-surface-container-low p-0.5">
                 {THEME_OPTIONS.map((o) => (
                   <button
                     key={o.key}
@@ -226,12 +230,12 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       )}
 
       {/* ---------------- Main column ---------------- */}
-      <div className="flex min-h-dvh min-w-0 flex-col lg:pl-[256px]">
+      <div className="flex min-h-dvh min-w-0 flex-col lg:pl-[256px] print:pl-0">
         <header
-          className="sticky top-0 z-30 border-b bg-header backdrop-blur-md backdrop-saturate-150"
+          className="sticky top-0 z-30 border-b bg-header backdrop-blur-md backdrop-saturate-150 print:hidden"
           style={{ borderColor: 'var(--header-border-color, var(--color-outline-variant))' }}
         >
-          <div className="mx-auto flex h-16 max-w-[1440px] items-center gap-3 px-4 md:px-6 lg:px-8">
+          <div className={cx('mx-auto flex h-16 items-center gap-3 px-4 md:px-6', isFullWidthPage ? 'max-w-none lg:px-6' : 'max-w-[1440px] lg:px-8')}>
             <Button
               variant="ghost"
               size="sm"
@@ -252,7 +256,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                   <Icon name="chevron_right" size={14} />
                 </li>
                 <li className="truncate font-semibold text-on-surface" aria-current="page">
-                  {current?.title || 'Dashboard'}
+                  {pageTitle}
                 </li>
               </ol>
             </nav>
@@ -266,43 +270,17 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                 </span>
               )}
 
-              {/* Theme menu */}
-              <div className="relative" ref={themeRef}>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  iconOnly
-                  iconLeft={themeIcon}
-                  title="Change theme"
-                  aria-haspopup="menu"
-                  aria-expanded={themeOpen}
-                  onClick={() => setThemeOpen((v) => !v)}
-                />
-                {themeOpen && (
-                  <div role="menu" className="absolute right-0 top-full z-50 mt-2 w-44 animate-pop-in rounded-xl border border-outline-variant bg-surface-raised p-1 shadow-lg">
-                    {THEME_OPTIONS.map((o) => (
-                      <button
-                        key={o.key}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={preference === o.key}
-                        onClick={() => {
-                          setPreference(o.key);
-                          setThemeOpen(false);
-                        }}
-                        className={cx(
-                          'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors',
-                          preference === o.key ? 'bg-primary-soft text-on-primary-soft dark:text-on-surface' : 'text-on-surface hover:bg-surface-container'
-                        )}
-                      >
-                        <Icon name={o.icon} size={16} className={preference === o.key ? 'text-primary' : 'text-on-surface-variant'} />
-                        <span className="flex-1 text-left">{o.label}</span>
-                        {preference === o.key && <Icon name="check" size={15} className="text-primary" />}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+              {/* Theme toggle */}
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly
+                iconLeft={themeIcon}
+                title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                aria-pressed={theme === 'dark'}
+                onClick={() => setPreference(theme === 'dark' ? 'light' : 'dark')}
+              />
 
               {/* Profile menu */}
               <div className="relative" ref={profileRef}>
@@ -358,7 +336,13 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         </header>
 
         <main id="main-content" tabIndex={-1} className="flex-1 overflow-x-clip outline-none">
-          <div key={path} className="mx-auto w-full max-w-[1440px] animate-page-in px-4 pb-28 pt-6 md:px-6 lg:px-8 lg:pb-10">
+          <div
+            key={path}
+            className={cx(
+              'mx-auto w-full px-4',
+              isFullWidthPage ? 'animate-fade-in max-w-none pb-24 pt-4 md:px-5 lg:px-6 lg:pb-8' : 'animate-page-in max-w-[1440px] pb-28 pt-6 md:px-6 lg:px-8 lg:pb-10'
+            )}
+          >
             {children}
           </div>
         </main>
@@ -367,7 +351,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       {/* ---------------- Mobile bottom navigation ---------------- */}
       <nav
         aria-label="Quick navigation"
-        className="safe-bottom fixed inset-x-0 bottom-0 z-40 border-t border-outline-variant bg-header backdrop-blur-md lg:hidden"
+        className="safe-bottom fixed inset-x-0 bottom-0 z-40 border-t border-outline-variant bg-header backdrop-blur-md lg:hidden print:hidden"
       >
         <ul className="mx-auto grid h-16 max-w-md grid-cols-5">
           {MOBILE_TABS.map((to) => {

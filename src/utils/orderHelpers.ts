@@ -53,7 +53,7 @@ export function parseShippingAddress(order: any): ParsedShippingInfo {
  * Determines the active courier provider and status summary for an order row.
  */
 export function getOrderCourierInfo(order: any): {
-  provider: 'Pathao' | 'Steadfast' | 'RedX' | 'Unassigned';
+  provider: 'Pathao' | 'Steadfast' | 'Unassigned';
   consignmentId: string | null;
   status: string;
   fee: number;
@@ -74,14 +74,6 @@ export function getOrderCourierInfo(order: any): {
       fee: 0,
     };
   }
-  if (order?.redx_tracking_id) {
-    return {
-      provider: 'RedX',
-      consignmentId: order.redx_tracking_id,
-      status: order.redx_status || 'Pending',
-      fee: Number(order.redx_charge) || 0,
-    };
-  }
   return {
     provider: 'Unassigned',
     consignmentId: null,
@@ -93,4 +85,25 @@ export function getOrderCourierInfo(order: any): {
 export function formatBDT(amount: number | string | null | undefined): string {
   const num = Number(amount) || 0;
   return `৳ ${num.toLocaleString('en-BD', { maximumFractionDigits: 2 })}`;
+}
+
+/** Returns browser local date (`YYYY-MM-DD`). */
+export function getLocalDateString(date: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** Parses SQLite UTC timestamps or ISO timestamps into a Date object. */
+export function parseSqliteDate(value: string): Date {
+  if (!value) return new Date(NaN);
+  const hasZone = /[zZ]|[+-]\d{2}:?\d{2}$/.test(value);
+  return new Date(hasZone ? value : `${value.replace(' ', 'T')}Z`);
+}
+
+/** Formats an order or ISO timestamp in browser local date & time. */
+export function formatLocalDateTime(value: string | Date | null | undefined): string {
+  if (!value) return '';
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString();
 }

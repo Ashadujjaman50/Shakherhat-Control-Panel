@@ -1,7 +1,7 @@
 import express from 'express';
 import pool from '../db.js';
 import { getDb } from '../sqlite.js';
-import { parseShippingJson } from '../utils/orderParsers.js';
+import { getLocalDateString, parseLocalDateInput, parseShippingJson } from '../utils/orderParsers.js';
 
 const router = express.Router();
 
@@ -12,12 +12,8 @@ function isWithinPeriod(dateVal: any, period: string, start?: string, end?: stri
   const now = new Date();
 
   if (period === 'custom') {
-    if (start && d < new Date(start)) return false;
-    if (end) {
-      const endDate = new Date(end);
-      endDate.setHours(23, 59, 59, 999);
-      if (d > endDate) return false;
-    }
+    if (start && d < parseLocalDateInput(start, false)) return false;
+    if (end && d > parseLocalDateInput(end, true)) return false;
     return true;
   }
 
@@ -56,7 +52,7 @@ router.get('/pnl', async (req, res) => {
     }
 
     const [orders]: any = await pool.query(
-      'SELECT id, code, shipping_address, shipping_method, delivery_status, pathao_status, steadfast_status, pathao_delivery_fee, redx_charge, grand_total, created_at FROM `orders` ORDER BY created_at DESC'
+      'SELECT id, code, shipping_address, shipping_method, delivery_status, pathao_status, steadfast_status, pathao_delivery_fee, grand_total, created_at FROM `orders` ORDER BY created_at DESC'
     );
 
     const [detailRows]: any = await pool.query(
@@ -97,7 +93,7 @@ router.get('/pnl', async (req, res) => {
       const savedExp = expenseByOrderId.get(String(o.id));
       const courierFee = savedExp
         ? Number(savedExp.delivery_fee) + Number(savedExp.return_fee) + Number(savedExp.other_cost)
-        : Number(o.pathao_delivery_fee) || Number(o.redx_charge) || 0;
+        : Number(o.pathao_delivery_fee) || 0;
       const pkgCost = savedExp
         ? Number(savedExp.packaging_cost)
         : ds !== 'pending'
@@ -184,7 +180,7 @@ router.post('/expenses', (req, res) => {
     const info = db
       .prepare('INSERT INTO operating_expenses (expense_date, category, description, amount) VALUES (?, ?, ?, ?)')
       .run(
-        expense_date || new Date().toISOString().slice(0, 10),
+        expense_date || getLocalDateString(),
         String(category || 'Other'),
         String(description),
         Number(amount) || 0

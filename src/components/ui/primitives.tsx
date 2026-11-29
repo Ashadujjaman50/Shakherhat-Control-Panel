@@ -713,4 +713,51 @@ export function Avatar({ name, src, size = 36 }: { name?: string; src?: string |
   );
 }
 
+const THUMB_BOX: Record<'xs' | 'sm' | 'md' | 'lg', { box: string; icon: number }> = {
+  xs: { box: 'h-5 w-5 rounded', icon: 12 },
+  sm: { box: 'h-8 w-8 rounded-lg', icon: 15 },
+  md: { box: 'h-10 w-10 rounded-lg', icon: 18 },
+  lg: { box: 'h-14 w-14 rounded-xl', icon: 22 },
+};
+
+/** Product thumbnail loaded from `uploads.file_name` with graceful icon fallback. */
+export function ProductThumb({
+  src,
+  alt = '',
+  size = 'md',
+  className = '',
+}: {
+  src?: string | null;
+  alt?: string;
+  size?: 'xs' | 'sm' | 'md' | 'lg';
+  className?: string;
+}) {
+  const [failed, setFailed] = React.useState(false);
+  React.useEffect(() => {
+    setFailed(false);
+  }, [src]);
+  const spec = THUMB_BOX[size];
+  return (
+    <span
+      className={cx(
+        'flex shrink-0 items-center justify-center overflow-hidden border border-outline-variant bg-surface-container-low text-on-surface-muted',
+        spec.box,
+        className
+      )}
+    >
+      {src && !failed ? (
+        <img
+          src={src}
+          alt={alt}
+          loading="lazy"
+          onError={() => setFailed(true)}
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        <Icon name="inventory_2" size={spec.icon} />
+      )}
+    </span>
+  );
+}
+
 export { cx };

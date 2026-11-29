@@ -9,6 +9,7 @@ import Layout from './components/Layout.js';
 import Login from './pages/Login.js';
 import Dashboard from './pages/Dashboard.js';
 import Orders from './pages/Orders.js';
+import OrderDetail from './pages/OrderDetail.js';
 import POS from './pages/POS.js';
 import Purchases from './pages/Purchases.js';
 import Accounts from './pages/Accounts.js';
@@ -51,6 +52,7 @@ export default function App() {
               <Route path="/" element={<ProtectedRoute><Layout><Dashboard /></Layout></ProtectedRoute>} />
               <Route path="/dashboard" element={<ProtectedRoute><Layout><Dashboard /></Layout></ProtectedRoute>} />
               <Route path="/orders" element={<ProtectedRoute><Layout><Orders /></Layout></ProtectedRoute>} />
+              <Route path="/orders/:id" element={<ProtectedRoute><Layout><OrderDetail /></Layout></ProtectedRoute>} />
               <Route path="/pos" element={<ProtectedRoute><Layout><POS /></Layout></ProtectedRoute>} />
               <Route path="/purchases" element={<ProtectedRoute><Layout><Purchases /></Layout></ProtectedRoute>} />
               <Route path="/accounts" element={<ProtectedRoute><Layout><Accounts /></Layout></ProtectedRoute>} />

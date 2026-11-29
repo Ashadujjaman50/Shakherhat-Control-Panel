@@ -118,67 +118,67 @@
 }
 
 /* ======================================================================
-   Dark theme — deep plum/charcoal, purposely tuned (not an inversion)
+   Dark theme — deep slate/navy canvas paired with Shakherhat purple accents
    ====================================================================== */
 @layer base {
   .dark {
-    --color-background: #17141C;
-    --color-surface: #211D27;
-    --color-surface-raised: #2B2532;
-    --color-surface-sunken: #1B1820;
-    --color-surface-hover: #29242F;
-    --color-surface-container-lowest: #211D27;
-    --color-surface-container-low: #1E1A24;
-    --color-surface-container: #2B2532;
-    --color-surface-container-high: #2E2836;
-    --color-surface-container-highest: #39313F;
-    --color-sidebar: #1B1820;
-    --color-header: rgb(23 20 28 / 0.82);
+    --color-background: #0F172A;
+    --color-surface: #1E293B;
+    --color-surface-raised: #263348;
+    --color-surface-sunken: #0F172A;
+    --color-surface-hover: #263348;
+    --color-surface-container-lowest: #1E293B;
+    --color-surface-container-low: #172033;
+    --color-surface-container: #263348;
+    --color-surface-container-high: #2E3C54;
+    --color-surface-container-highest: #334155;
+    --color-sidebar: #1E293B;
+    --color-header: rgb(30 41 59 / 0.88);
 
-    --color-on-surface: #F7F4FA;
-    --color-on-surface-variant: #B7ADBF;
-    --color-on-surface-muted: #9C92A4;
-    --color-on-background: #F7F4FA;
-    --color-inverse-surface: #F7F4FA;
-    --color-inverse-on-surface: #211A27;
+    --color-on-surface: #F8FAFC;
+    --color-on-surface-variant: #94A3B8;
+    --color-on-surface-muted: #8695AA;
+    --color-on-background: #F8FAFC;
+    --color-inverse-surface: #F8FAFC;
+    --color-inverse-on-surface: #0F172A;
 
-    --color-outline: #51475A;
-    --color-outline-variant: #39313F;
+    --color-outline: #475569;
+    --color-outline-variant: #334155;
 
     --color-brand: #7C49AE;
-    --color-brand-hover: #8A57BD;
+    --color-brand-hover: #8E58C4;
     --color-on-brand: #FFFFFF;
-    --color-primary: #C7A4EA;
+    --color-primary: #C4A5ED;
     --color-on-primary: #FFFFFF;
-    --color-primary-soft: #352640;
-    --color-on-primary-soft: #E3D2F5;
-    --color-primary-container: #352640;
-    --color-on-primary-container: #E3D2F5;
+    --color-primary-soft: #2C2D4E;
+    --color-on-primary-soft: #E0D4FC;
+    --color-primary-container: #2C2D4E;
+    --color-on-primary-container: #E0D4FC;
 
     --color-accent: #FF6B0B;
     --color-accent-hover: #FF7F2A;
-    --color-on-accent: #211A27;        /* white on #FF6B0B is only 2.85:1 — dark ink is 5.9:1 */
+    --color-on-accent: #0F172A;        /* white on #FF6B0B is only 2.85:1 — dark ink is 5.9:1 */
     --color-accent-fg: #FF9550;
-    --color-accent-soft: #3B281D;
+    --color-accent-soft: #2D231C;
 
-    --color-success: #4ADE80;
-    --color-on-success: #0B2614;
-    --color-warning: #FBBF24;
-    --color-warning-dot: #F59E0B;
+    --color-success: #34D399;
+    --color-on-success: #06281E;
+    --color-warning: #F59E0B;
+    --color-warning-dot: #FBBF24;
     --color-error: #F87171;
     --color-on-error: #2A0B0B;
     --color-info: #60A5FA;
 
-    --color-secondary: #B7ADBF;
-    --color-theme-card-header: #1E1A24;
-    --color-theme-table-header: #1E1A24;
-    --color-theme-table-header-text: #B7ADBF;
-    --color-theme-table-border: #39313F;
+    --color-secondary: #94A3B8;
+    --color-theme-card-header: #172033;
+    --color-theme-table-header: #172033;
+    --color-theme-table-header-text: #94A3B8;
+    --color-theme-table-border: #334155;
 
-    --shadow-xs: 0 1px 2px rgb(0 0 0 / 0.3);
-    --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.3), 0 1px 3px rgb(0 0 0 / 0.2);
-    --shadow-md: 0 6px 16px -4px rgb(0 0 0 / 0.45);
-    --shadow-lg: 0 24px 48px -12px rgb(0 0 0 / 0.6), 0 0 0 1px rgb(255 255 255 / 0.04);
+    --shadow-xs: 0 1px 2px rgb(2 6 23 / 0.35);
+    --shadow-sm: 0 1px 2px rgb(2 6 23 / 0.35), 0 1px 3px rgb(2 6 23 / 0.25);
+    --shadow-md: 0 6px 16px -4px rgb(2 6 23 / 0.5);
+    --shadow-lg: 0 24px 48px -12px rgb(2 6 23 / 0.65), 0 0 0 1px rgb(255 255 255 / 0.05);
 
     color-scheme: dark;
   }

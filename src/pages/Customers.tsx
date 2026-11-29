@@ -6,7 +6,7 @@ import {
   TableSkeleton,
 } from '../components/ui/primitives.js';
 import { useFeedback } from '../components/ui/feedback.js';
-import { formatBDT } from '../utils/orderHelpers.js';
+import { formatBDT, getLocalDateString } from '../utils/orderHelpers.js';
 
 interface CustomerAggregate {
   phone: string;
@@ -92,7 +92,7 @@ export default function Customers() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `sms_customers_${segment}_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `sms_customers_${segment}_${getLocalDateString()}.csv`;
     a.click();
   };
 
