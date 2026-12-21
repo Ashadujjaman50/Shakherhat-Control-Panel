@@ -46,21 +46,24 @@ export function QtyStepper({
   onInc,
   label,
   max,
+  disabled,
 }: {
   value: number;
   onDec: () => void;
   onInc: () => void;
   label: string;
   max?: number;
+  disabled?: boolean;
 }) {
-  const atMax = max !== undefined && value >= max;
+  const atMax = disabled || (max !== undefined && value >= max);
   return (
     <div className="inline-flex h-8 shrink-0 items-center overflow-hidden rounded-md border border-outline bg-surface">
       <button
         type="button"
         onClick={onDec}
+        disabled={disabled}
         aria-label={`Decrease quantity of ${label}`}
-        className="flex h-full w-8 items-center justify-center text-on-surface-variant transition-colors hover:bg-surface-container hover:text-on-surface"
+        className="flex h-full w-8 items-center justify-center text-on-surface-variant transition-colors hover:bg-surface-container hover:text-on-surface disabled:cursor-not-allowed disabled:opacity-40"
       >
         <Icon name="minus" size={14} />
       </button>

@@ -1,7 +1,6 @@
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
-import { createServer as createViteServer } from 'vite';
 import cookieParser from 'cookie-parser';
 import { initDb } from './src/server/db.js';
 import { initSqliteDb } from './src/server/sqlite.js';
@@ -10,13 +9,16 @@ import settingsRouter from './src/server/api/settings.js';
 import authRouter from './src/server/api/auth.js';
 import posRouter from './src/server/api/pos.js';
 import purchasesRouter from './src/server/api/purchases.js';
+import suppliersRouter from './src/server/api/suppliers.js';
 import accountsRouter from './src/server/api/accounts.js';
 import customersRouter from './src/server/api/customers.js';
+import steadfastRouter from './src/server/api/steadfast.js';
 
 async function startServer() {
   const app = express();
   const PORT = process.env.PORT || 3000;
 
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '5mb' }));
   app.use(cookieParser());
 
@@ -35,15 +37,25 @@ async function startServer() {
   app.use('/api/auth', authRouter);
   app.use('/api/pos', posRouter);
   app.use('/api/purchases', purchasesRouter);
+  app.use('/api/suppliers', suppliersRouter);
   app.use('/api/accounts', accountsRouter);
   app.use('/api/customers', customersRouter);
+  app.use('/api/steadfast', steadfastRouter);
 
   app.get('/api/health', (req, res) => {
     res.json({ status: 'ok' });
   });
 
   // Serve compiled production dist assets if dist folder exists or NODE_ENV=production
-  const distPath = path.join(process.cwd(), 'dist');
+  const currentDir = typeof __dirname !== 'undefined' ? __dirname : process.cwd();
+  const distCandidates = [
+    path.join(process.cwd(), 'dist'),
+    currentDir,
+    path.join(currentDir, 'dist'),
+  ];
+  const distPath =
+    distCandidates.find((dir) => fs.existsSync(path.join(dir, 'index.html'))) ||
+    path.join(process.cwd(), 'dist');
   const isProduction = process.env.NODE_ENV === 'production' || fs.existsSync(path.join(distPath, 'index.html'));
 
   if (isProduction) {
@@ -52,6 +64,7 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

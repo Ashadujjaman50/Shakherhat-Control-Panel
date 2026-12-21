@@ -35,14 +35,16 @@ router.get('/pnl', async (req, res) => {
 
     const db = getDb();
     const def = db.prepare("SELECT default_packaging_cost FROM courier_configs WHERE provider = 'defaults'").get() as any;
-    const defaultPkg = Number(def?.default_packaging_cost ?? 15);
+    const defaultPkg = Number(def?.default_packaging_cost ?? 0);
 
     const orderExpenseRows = db.prepare('SELECT * FROM order_expenses').all() as any[];
     const expenseByOrderId = new Map<string, any>(orderExpenseRows.map((r) => [String(r.order_id), r]));
 
-    // Latest purchase unit cost fallback from SQLite product_purchases
+    // Latest active purchase unit cost fallback from SQLite product_purchases
     const purchaseRows = db
-      .prepare('SELECT product_id, unit_cost FROM product_purchases ORDER BY purchase_date DESC, id DESC')
+      .prepare(
+        "SELECT product_id, unit_cost FROM product_purchases WHERE COALESCE(status, 'active') != 'cancelled' AND COALESCE(order_status, 'received') != 'cancelled' ORDER BY purchase_date DESC, id DESC"
+      )
       .all() as any[];
     const latestPurchaseCost = new Map<number, number>();
     for (const p of purchaseRows) {

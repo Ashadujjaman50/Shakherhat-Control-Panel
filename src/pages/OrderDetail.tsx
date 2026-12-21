@@ -3,10 +3,11 @@ import { useNavigate, useParams } from 'react-router-dom';
 import QRCode from 'qrcode';
 import Button from '../components/ui/Button.js';
 import Icon from '../components/ui/Icon.js';
-import { Card, EmptyState, Modal, ProductThumb, Skeleton, StatusBadge, cx } from '../components/ui/primitives.js';
+import { Badge, Card, CardHeader, CourierLogo, EmptyState, Modal, ProductThumb, Skeleton, StatusBadge, cx } from '../components/ui/primitives.js';
 import { useFeedback } from '../components/ui/feedback.js';
-import { parseShippingAddress } from '../utils/orderHelpers.js';
+import { getLocalDateString, parseShippingAddress } from '../utils/orderHelpers.js';
 import { printOrderDocument } from '../utils/orderPrint.js';
+import { SteadfastParcelTimeline, SteadfastRiskCheck } from '../components/SteadfastInsights.js';
 
 function formatCurrency2(amount: number | string | null | undefined): string {
   const num = Number(amount) || 0;
@@ -78,10 +79,18 @@ const DELIVERY_STATUS_OPTIONS = [
 export default function OrderDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { toast } = useFeedback();
+  const { toast, confirm } = useFeedback();
 
   const [order, setOrder] = useState<any | null>(null);
   const [items, setItems] = useState<any[]>([]);
+  const [exchanges, setExchanges] = useState<any[]>([]);
+  const [paymentLedger, setPaymentLedger] = useState<{
+    grand_total: number;
+    total_paid: number;
+    remaining_due: number;
+    is_partial: boolean;
+    payments: any[];
+  }>({ grand_total: 0, total_paid: 0, remaining_due: 0, is_partial: false, payments: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
@@ -100,6 +109,15 @@ export default function OrderDetail() {
 
   const [showSteadfastModal, setShowSteadfastModal] = useState(false);
   const [bookingCourier, setBookingCourier] = useState(false);
+  const [exchangeCourierTarget, setExchangeCourierTarget] = useState<any | null>(null);
+  const [exchangeCourierProvider, setExchangeCourierProvider] = useState<'pathao' | 'steadfast'>('pathao');
+  const [exchangeCodInput, setExchangeCodInput] = useState('0');
+  const [showPayModal, setShowPayModal] = useState(false);
+  const [payAmountInput, setPayAmountInput] = useState('');
+  const [payMethodInput, setPayMethodInput] = useState('cash');
+  const [payDateInput, setPayDateInput] = useState(() => getLocalDateString());
+  const [payNoteInput, setPayNoteInput] = useState('');
+  const [savingPayment, setSavingPayment] = useState(false);
   const [printingInvoice, setPrintingInvoice] = useState(false);
   const [copiedTracking, setCopiedTracking] = useState(false);
 
@@ -133,6 +151,34 @@ export default function OrderDetail() {
     }
   };
 
+  const fetchExchangesForOrder = async (targetId: string | number) => {
+    try {
+      const res = await fetch(`/api/orders/${encodeURIComponent(String(targetId))}/exchanges`);
+      const data = await res.json();
+      if (Array.isArray(data?.exchanges)) setExchanges(data.exchanges);
+    } catch {
+      // Ignore non-fatal exchange list fetch error
+    }
+  };
+
+  const fetchPaymentsForOrder = async (targetId: string | number) => {
+    try {
+      const res = await fetch(`/api/orders/${encodeURIComponent(String(targetId))}/payments`);
+      const data = await res.json();
+      if (data?.success) {
+        setPaymentLedger({
+          grand_total: Number(data.grand_total) || 0,
+          total_paid: Number(data.total_paid) || 0,
+          remaining_due: Number(data.remaining_due) || 0,
+          is_partial: Boolean(data.is_partial),
+          payments: Array.isArray(data.payments) ? data.payments : [],
+        });
+      }
+    } catch {
+      // Ignore non-fatal payment fetch error
+    }
+  };
+
   useEffect(() => {
     if (!id) return;
     let cancelled = false;
@@ -146,11 +192,33 @@ export default function OrderDetail() {
         return d;
       }),
       fetch(`/api/orders/${encodeURIComponent(id)}/items`).then((r) => r.json()),
+      fetch(`/api/orders/${encodeURIComponent(id)}/exchanges`).then((r) => r.json()).catch(() => ({ exchanges: [] })),
+      fetch(`/api/orders/${encodeURIComponent(id)}/payments`).then((r) => r.json()).catch(() => null),
     ])
-      .then(([orderData, itemsData]) => {
+      .then(([orderData, itemsData, exchangesData, paymentsData]) => {
         if (cancelled) return;
         setOrder(orderData);
         setItems(Array.isArray(itemsData?.items) ? itemsData.items : []);
+        setExchanges(Array.isArray(exchangesData?.exchanges) ? exchangesData.exchanges : []);
+        if (paymentsData?.success) {
+          setPaymentLedger({
+            grand_total: Number(paymentsData.grand_total) || 0,
+            total_paid: Number(paymentsData.total_paid) || 0,
+            remaining_due: Number(paymentsData.remaining_due) || 0,
+            is_partial: Boolean(paymentsData.is_partial),
+            payments: Array.isArray(paymentsData.payments) ? paymentsData.payments : [],
+          });
+        } else {
+          const isPaidOrd = String(orderData.payment_status || '').toLowerCase() === 'paid';
+          const gt = Number(orderData.grand_total) || 0;
+          setPaymentLedger({
+            grand_total: gt,
+            total_paid: isPaidOrd ? gt : 0,
+            remaining_due: isPaidOrd ? 0 : gt,
+            is_partial: false,
+            payments: [],
+          });
+        }
         setPaymentStatus(String(orderData.payment_status || 'unpaid').toLowerCase() === 'paid' ? 'paid' : 'unpaid');
         setDeliveryStatus(String(orderData.delivery_status || 'pending').toLowerCase());
         setShippingMethod(String(orderData.shipping_method || '').toLowerCase());
@@ -233,6 +301,7 @@ export default function OrderDetail() {
         if (data.order.tracking_code !== undefined && data.order.tracking_code !== null) {
           setTrackingCode(String(data.order.tracking_code));
         }
+        fetchPaymentsForOrder(data.order.id);
       }
       toast(successMessage);
     } catch (err: any) {
@@ -242,27 +311,31 @@ export default function OrderDetail() {
     }
   };
 
+  const loadPathaoStoresForModal = async () => {
+    setLoadingPathaoStores(true);
+    setPathaoStoresError(null);
+    setPathaoStores([]);
+    setSelectedPathaoStoreId(null);
+    try {
+      const res = await fetch('/api/orders/pathao/stores');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to load Pathao stores');
+      const storesList: PathaoStore[] = Array.isArray(data.stores) ? data.stores : [];
+      setPathaoStores(storesList);
+      const defaultStore = storesList.find((s) => s.is_default_store) || storesList[0];
+      if (defaultStore) setSelectedPathaoStoreId(Number(defaultStore.store_id));
+    } catch (err: any) {
+      setPathaoStoresError(err.message || 'Failed to load Pathao store list');
+    } finally {
+      setLoadingPathaoStores(false);
+    }
+  };
+
   const handleShippingSystemChange = async (val: string) => {
     if (!order) return;
     if (val === 'pathao') {
       setShowPathaoModal(true);
-      setLoadingPathaoStores(true);
-      setPathaoStoresError(null);
-      setPathaoStores([]);
-      setSelectedPathaoStoreId(null);
-      try {
-        const res = await fetch('/api/orders/pathao/stores');
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to load Pathao stores');
-        const storesList: PathaoStore[] = Array.isArray(data.stores) ? data.stores : [];
-        setPathaoStores(storesList);
-        const defaultStore = storesList.find((s) => s.is_default_store) || storesList[0];
-        if (defaultStore) setSelectedPathaoStoreId(Number(defaultStore.store_id));
-      } catch (err: any) {
-        setPathaoStoresError(err.message || 'Failed to load Pathao store list');
-      } finally {
-        setLoadingPathaoStores(false);
-      }
+      await loadPathaoStoresForModal();
       return;
     }
 
@@ -273,6 +346,151 @@ export default function OrderDetail() {
 
     setShippingMethod('');
     handleSaveDetails({ shipping_method: '' }, 'Shipping system cleared.');
+  };
+
+  const openPayModal = () => {
+    const due = Math.max(0, Number(paymentLedger.remaining_due) || 0);
+    setPayAmountInput(due > 0 ? String(Math.round(due * 100) / 100) : '');
+    setPayMethodInput('cash');
+    setPayDateInput(getLocalDateString());
+    setPayNoteInput('');
+    setShowPayModal(true);
+  };
+
+  const handleRecordPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!order) return;
+    const amt = Number(payAmountInput);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      toast('Enter a valid payment amount.');
+      return;
+    }
+    setSavingPayment(true);
+    try {
+      const res = await fetch(`/api/orders/${order.id}/payments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          amount: amt,
+          payment_method: payMethodInput,
+          payment_date: payDateInput || getLocalDateString(),
+          note: payNoteInput.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to record payment');
+      if (data.order) {
+        setOrder(data.order);
+        setPaymentStatus(String(data.order.payment_status || 'unpaid').toLowerCase() === 'paid' ? 'paid' : 'unpaid');
+      }
+      setPaymentLedger({
+        grand_total: Number(data.grand_total) || 0,
+        total_paid: Number(data.total_paid) || 0,
+        remaining_due: Number(data.remaining_due) || 0,
+        is_partial: Boolean(data.is_partial),
+        payments: Array.isArray(data.payments) ? data.payments : [],
+      });
+      setShowPayModal(false);
+      toast(
+        Number(data.remaining_due) <= 0
+          ? `Payment recorded (${formatCurrency2(amt)}). Order is now Paid!`
+          : `Partial payment recorded (${formatCurrency2(amt)}). Remaining due: ${formatCurrency2(data.remaining_due)}`
+      );
+    } catch (err: any) {
+      toast(`Error: ${err.message}`);
+    } finally {
+      setSavingPayment(false);
+    }
+  };
+
+  const handleDeletePayment = async (paymentId: number) => {
+    if (!order) return;
+    const ok = await confirm({
+      title: 'Delete payment record?',
+      description: 'Deleting this payment will recalculate remaining due and revert status to Unpaid if balance remains.',
+      confirmText: 'Delete',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    try {
+      const res = await fetch(`/api/orders/${order.id}/payments/${paymentId}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to delete payment');
+      if (data.order) {
+        setOrder(data.order);
+        setPaymentStatus(String(data.order.payment_status || 'unpaid').toLowerCase() === 'paid' ? 'paid' : 'unpaid');
+      }
+      setPaymentLedger({
+        grand_total: Number(data.grand_total) || 0,
+        total_paid: Number(data.total_paid) || 0,
+        remaining_due: Number(data.remaining_due) || 0,
+        is_partial: Boolean(data.is_partial),
+        payments: Array.isArray(data.payments) ? data.payments : [],
+      });
+      toast('Payment record removed.');
+    } catch (err: any) {
+      toast(`Error: ${err.message}`);
+    }
+  };
+
+  const getExchangeCourierCodDue = (ex: any) => {
+    if (!order) return 0;
+    const isPaid = String(order.payment_status || '').trim().toLowerCase() === 'paid';
+    const ledgerDue = Number(paymentLedger.remaining_due);
+    if (isPaid) {
+      const extraPayable = Math.max(0, (Number(ex?.new_total) || 0) - (Number(ex?.previous_total) || 0));
+      const extraCollected = Math.max(0, Number(ex?.extra_collected) || 0);
+      return Math.max(0, Math.round(Math.min(extraPayable - extraCollected, Number.isFinite(ledgerDue) ? ledgerDue : extraPayable)));
+    }
+    const fullTotal = Number(ex?.new_total ?? order.grand_total) || 0;
+    return Math.max(0, Math.round(Number.isFinite(ledgerDue) ? Math.min(fullTotal, ledgerDue) : fullTotal));
+  };
+
+  const openExchangeCourierModal = async (ex: any) => {
+    if (!order) return;
+    const defaultProvider: 'pathao' | 'steadfast' =
+      shippingMethod === 'steadfast' || order.steadfast_consignment_id ? 'steadfast' : 'pathao';
+    const defaultCod = getExchangeCourierCodDue(ex);
+    setExchangeCourierTarget(ex);
+    setExchangeCourierProvider(defaultProvider);
+    setExchangeCodInput(String(Math.round(defaultCod)));
+    if (defaultProvider === 'pathao' || pathaoStores.length === 0) {
+      await loadPathaoStoresForModal();
+    }
+  };
+
+  const handleConfirmExchangeCourierBooking = async () => {
+    if (!order || !exchangeCourierTarget) return;
+    if (exchangeCourierProvider === 'pathao' && !selectedPathaoStoreId) {
+      toast('Please select a Pathao Store.');
+      return;
+    }
+    setBookingCourier(true);
+    try {
+      const res = await fetch(`/api/orders/${order.id}/exchanges/${exchangeCourierTarget.id}/send-courier`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: exchangeCourierProvider,
+          store_id: exchangeCourierProvider === 'pathao' ? selectedPathaoStoreId : undefined,
+          cod_amount: Math.max(0, Math.round(Number(exchangeCodInput) || 0)),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to book exchange courier');
+      if (data.order) {
+        setOrder(data.order);
+        setDeliveryStatus(String(data.order.delivery_status || deliveryStatus).toLowerCase());
+        setShippingMethod(String(data.order.shipping_method || shippingMethod).toLowerCase());
+      }
+      await fetchExchangesForOrder(order.id);
+      setExchangeCourierTarget(null);
+      toast(`Exchange booked to ${exchangeCourierProvider.toUpperCase()} (${data.consignment_id}).`);
+    } catch (err: any) {
+      toast(`Error: ${err.message}`);
+    } finally {
+      setBookingCourier(false);
+    }
   };
 
   const handleConfirmPathaoBooking = async () => {
@@ -291,6 +509,7 @@ export default function OrderDetail() {
         setDeliveryStatus(String(data.order.delivery_status || 'confirmed').toLowerCase());
         setShippingMethod('pathao');
       }
+      fetchExchangesForOrder(order.id);
       setShowPathaoModal(false);
       toast(`Pathao order created (${data.consignment_id || data.order?.pathao_consignment_id}).`);
     } catch (err: any) {
@@ -315,6 +534,7 @@ export default function OrderDetail() {
         setDeliveryStatus(String(data.order.delivery_status || 'confirmed').toLowerCase());
         setShippingMethod('steadfast');
       }
+      fetchExchangesForOrder(order.id);
       setShowSteadfastModal(false);
       toast(`Steadfast order created (${data.consignment?.consignment_id || data.order?.steadfast_consignment_id}).`);
     } catch (err: any) {
@@ -430,20 +650,40 @@ export default function OrderDetail() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between print:hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 print:hidden">
         <Button variant="ghost" size="sm" iconLeft="chevron_left" onClick={() => navigate('/orders')}>
           Back to Orders
         </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          iconLeft="printer"
-          isLoading={printingInvoice}
-          loadingText="Preparing…"
-          onClick={handlePrintInvoice}
-        >
-          Print
-        </Button>
+        <div className="flex items-center gap-2">
+          {paymentLedger.remaining_due > 0 && (
+            <Button
+              variant="success"
+              size="sm"
+              iconLeft="payments"
+              onClick={openPayModal}
+            >
+              Pay Now
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            iconLeft="exchange"
+            onClick={() => navigate(`/orders/${order.id}/exchange`)}
+          >
+            Exchange
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            iconLeft="printer"
+            isLoading={printingInvoice}
+            loadingText="Preparing…"
+            onClick={handlePrintInvoice}
+          >
+            Print
+          </Button>
+        </div>
       </div>
 
       <Card padding="none" className="overflow-hidden print:border-0 print:shadow-none">
@@ -485,6 +725,13 @@ export default function OrderDetail() {
                   <option value="unpaid">Unpaid</option>
                   <option value="paid">Paid</option>
                 </select>
+              )}
+              {paymentLedger.remaining_due > 0 && (
+                <div className="mt-1.5 text-[11px] tabular-nums text-warning">
+                  {paymentLedger.total_paid > 0
+                    ? `Paid ${formatCurrency2(paymentLedger.total_paid)} · Due ${formatCurrency2(paymentLedger.remaining_due)}`
+                    : `Due: ${formatCurrency2(paymentLedger.remaining_due)}`}
+                </div>
               )}
             </div>
 
@@ -533,18 +780,24 @@ export default function OrderDetail() {
                 <div
                   id="od-shipping-system"
                   title={isDelivered ? 'Order is Delivered and shipping system cannot be changed' : 'Courier is already booked'}
-                  className="flex h-9 w-full cursor-not-allowed select-none items-center justify-between rounded-md border border-outline-variant bg-surface-container px-2.5 text-xs font-medium text-on-surface-muted"
+                  className="flex h-9 w-full cursor-not-allowed select-none items-center justify-between gap-2 rounded-md border border-outline-variant bg-surface-container px-2.5 text-xs font-medium text-on-surface-muted"
                 >
-                  <span className="truncate">
-                    {hasPathaoBooking
-                      ? 'Pathao'
-                      : hasSteadfastBooking
-                        ? 'Steadfast'
-                        : shippingMethod === 'pathao'
-                          ? 'Pathao'
-                          : shippingMethod === 'steadfast'
-                            ? 'Steadfast'
-                            : 'None'}
+                  <span className="inline-flex min-w-0 items-center gap-1.5">
+                    <CourierLogo
+                      provider={hasPathaoBooking ? 'pathao' : hasSteadfastBooking ? 'steadfast' : shippingMethod}
+                      size={15}
+                    />
+                    <span className="truncate">
+                      {hasPathaoBooking
+                        ? 'Pathao'
+                        : hasSteadfastBooking
+                          ? 'Steadfast'
+                          : shippingMethod === 'pathao'
+                            ? 'Pathao'
+                            : shippingMethod === 'steadfast'
+                              ? 'Steadfast'
+                              : 'None'}
+                    </span>
                   </span>
                   <Icon name="lock" size={13} className="shrink-0 text-on-surface-muted" />
                 </div>
@@ -554,17 +807,22 @@ export default function OrderDetail() {
                 <label htmlFor="od-shipping-system" className="mb-1.5 block text-xs font-medium text-on-surface-variant">
                   Shipping System
                 </label>
-                <select
-                  id="od-shipping-system"
-                  disabled={saving || bookingCourier}
-                  value={['steadfast', 'pathao'].includes(shippingMethod) ? shippingMethod : ''}
-                  onChange={(e) => handleShippingSystemChange(e.target.value)}
-                  className="h-9 w-full rounded-md border border-outline-variant bg-surface-container-low px-2.5 text-xs font-medium text-on-surface focus:border-primary focus:outline-none"
-                >
-                  <option value="">None</option>
-                  <option value="steadfast">Steadfast</option>
-                  <option value="pathao">Pathao</option>
-                </select>
+                <div className="flex items-center gap-2">
+                  {(shippingMethod === 'pathao' || shippingMethod === 'steadfast') && (
+                    <CourierLogo provider={shippingMethod} size={18} />
+                  )}
+                  <select
+                    id="od-shipping-system"
+                    disabled={saving || bookingCourier}
+                    value={['steadfast', 'pathao'].includes(shippingMethod) ? shippingMethod : ''}
+                    onChange={(e) => handleShippingSystemChange(e.target.value)}
+                    className="h-9 min-w-0 flex-1 rounded-md border border-outline-variant bg-surface-container-low px-2.5 text-xs font-medium text-on-surface focus:border-primary focus:outline-none"
+                  >
+                    <option value="">None</option>
+                    <option value="steadfast">Steadfast</option>
+                    <option value="pathao">Pathao</option>
+                  </select>
+                </div>
               </div>
             )}
 
@@ -588,8 +846,34 @@ export default function OrderDetail() {
           </div>
 
           {isCourierBooked && (
-            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6 print:hidden">
-              {trackingCodeField}
+            <div className="mt-3 space-y-3 print:hidden">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6">
+                {trackingCodeField}
+                {exchanges
+                  .filter(
+                    (e) =>
+                      Boolean(e.courier_consignment_id) &&
+                      String(e.courier_consignment_id) !== String(order.pathao_consignment_id || '') &&
+                      String(e.courier_consignment_id) !== String(order.steadfast_consignment_id || '')
+                  )
+                  .map((e, i) => (
+                    <div key={`top-ex-cid-${e.id}`}>
+                      {renderReadOnlyField(
+                        `od-ex-cid-${e.id}`,
+                        `Exchange #${exchanges.length - i} (${String(e.courier_provider || 'courier').toUpperCase()})`,
+                        String(e.courier_consignment_id || '—'),
+                        e.courier_tracking_code ? `Tracking: ${e.courier_tracking_code}` : undefined
+                      )}
+                    </div>
+                  ))}
+              </div>
+              {hasSteadfastBooking && (
+                <SteadfastParcelTimeline
+                  orderId={order.id}
+                  invoice={order.code}
+                  trackingCode={order.steadfast_tracking_code}
+                />
+              )}
             </div>
           )}
         </div>
@@ -611,6 +895,7 @@ export default function OrderDetail() {
                 <p className="text-on-surface-variant">{parsedShipping.addressLine}</p>
               )}
               <p className="text-on-surface-variant">{parsedShipping.country}</p>
+              <SteadfastRiskCheck phone={parsedShipping.phone} compact />
             </div>
 
             <div className="space-y-0.5 pt-1 text-sm leading-relaxed">
@@ -751,8 +1036,378 @@ export default function OrderDetail() {
                 {formatCurrency2(totals.grandTotal)}
               </dd>
             </div>
+            {paymentLedger.total_paid > 0 && paymentLedger.remaining_due > 0 && (
+              <>
+                <div className="flex items-center justify-between py-2">
+                  <dt className="font-semibold text-success">Paid :</dt>
+                  <dd className="font-semibold tabular-nums text-success">{formatCurrency2(paymentLedger.total_paid)}</dd>
+                </div>
+                <div className="flex items-center justify-between py-2">
+                  <dt className="font-semibold text-warning">Remaining Due :</dt>
+                  <dd className="font-bold tabular-nums text-warning">{formatCurrency2(paymentLedger.remaining_due)}</dd>
+                </div>
+              </>
+            )}
           </dl>
         </div>
+      </Card>
+
+      {/* Walk-in / Partial Payment History Card */}
+      <Card padding="none" className="overflow-hidden print:hidden">
+        <CardHeader
+          icon="payments"
+          title="Payment History"
+          description="Partial & full payments recorded with exact payment dates"
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone="success">Paid: {formatCurrency2(paymentLedger.total_paid)}</Badge>
+              <Badge tone={paymentLedger.remaining_due > 0 ? 'warning' : 'neutral'}>
+                Due: {formatCurrency2(paymentLedger.remaining_due)}
+              </Badge>
+              {paymentLedger.remaining_due > 0 && (
+                <Button variant="primary" size="xs" iconLeft="payments" onClick={openPayModal}>
+                  Pay Now
+                </Button>
+              )}
+            </div>
+          }
+        />
+
+        {paymentLedger.payments.length === 0 ? (
+          <EmptyState
+            compact
+            icon="payments"
+            title={paymentLedger.remaining_due > 0 ? 'No partial or full payments recorded yet' : 'Paid in full'}
+            description={
+              paymentLedger.remaining_due > 0
+                ? 'Click Pay Now to record a partial or full payment for this order.'
+                : 'No separate counter installments logged.'
+            }
+          />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="ui-table text-xs">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Method</th>
+                  <th>Source / Note</th>
+                  <th className="num">Amount Paid</th>
+                  <th className="text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {paymentLedger.payments.map((pm) => (
+                  <tr key={pm.id}>
+                    <td className="whitespace-nowrap font-medium tabular-nums text-on-surface">{pm.payment_date}</td>
+                    <td>
+                      <Badge tone="neutral">{String(pm.payment_method || 'cash').toUpperCase()}</Badge>
+                    </td>
+                    <td className="text-on-surface-variant">
+                      {pm.note || (pm.source === 'exchange' ? 'Exchange extra payment' : 'Counter / Walk-in payment')}
+                    </td>
+                    <td className="num font-bold text-success">{formatCurrency2(pm.amount)}</td>
+                    <td className="text-right">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        iconOnly
+                        iconLeft="delete"
+                        title="Remove payment record"
+                        onClick={() => handleDeletePayment(Number(pm.id))}
+                        className="hover:!text-error"
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      {/* Exchange History & Courier Booking List */}
+      <Card padding="none" className="overflow-hidden print:hidden">
+        <CardHeader
+          icon="exchange"
+          title="Exchange"
+          description="Previous vs last exchanged products, discount comparison & courier booking"
+          actions={
+            <div className="flex items-center gap-2">
+              <Badge tone={exchanges.length > 0 ? 'primary' : 'neutral'}>
+                {exchanges.length} {exchanges.length === 1 ? 'exchange' : 'exchanges'}
+              </Badge>
+              <Button
+                variant="outline"
+                size="xs"
+                iconLeft="exchange"
+                onClick={() => navigate(`/orders/${order.id}/exchange`)}
+              >
+                New exchange
+              </Button>
+            </div>
+          }
+        />
+
+        {exchanges.length === 0 ? (
+          <EmptyState
+            compact
+            icon="exchange"
+            title="No exchange recorded for this order"
+            description="Click Exchange to swap products, update quantities, adjust discount and track stock changes."
+          />
+        ) : (
+          <div className="divide-y divide-outline-variant">
+            {exchanges.map((ex, exIdx) => {
+              const prevItems: any[] = Array.isArray(ex.previous_items) ? ex.previous_items : [];
+              const nextItems: any[] = Array.isArray(ex.new_items) ? ex.new_items : [];
+              const stockAdj: any[] = Array.isArray(ex.stock_adjustments) ? ex.stock_adjustments : [];
+
+              // Identify unchanged vs changed items (only exchanged items get Old / New markers)
+              const sigKey = (it: any) =>
+                `${Number(it.product_id)}::${String(it.variation || 'Standard').trim().toLowerCase()}::${Math.max(1, Number(it.quantity) || 1)}`;
+              const nextSigCounts = new Map<string, number>();
+              for (const n of nextItems) {
+                const k = sigKey(n);
+                nextSigCounts.set(k, (nextSigCounts.get(k) || 0) + 1);
+              }
+              const prevMatchedFlags = prevItems.map((p) => {
+                const k = sigKey(p);
+                const rem = nextSigCounts.get(k) || 0;
+                if (rem > 0) {
+                  nextSigCounts.set(k, rem - 1);
+                  return false;
+                }
+                return true;
+              });
+              const prevSigCounts = new Map<string, number>();
+              for (const p of prevItems) {
+                const k = sigKey(p);
+                prevSigCounts.set(k, (prevSigCounts.get(k) || 0) + 1);
+              }
+              const nextMatchedFlags = nextItems.map((n) => {
+                const k = sigKey(n);
+                const rem = prevSigCounts.get(k) || 0;
+                if (rem > 0) {
+                  prevSigCounts.set(k, rem - 1);
+                  return false;
+                }
+                return true;
+              });
+
+              const origCourierList: { label: string; provider: string; cid: string }[] = [];
+              if (order.pathao_consignment_id) {
+                origCourierList.push({ label: 'Original', provider: 'pathao', cid: String(order.pathao_consignment_id) });
+              }
+              if (order.steadfast_consignment_id || order.steadfast_tracking_code) {
+                origCourierList.push({
+                  label: 'Original',
+                  provider: 'steadfast',
+                  cid: String(order.steadfast_consignment_id || order.steadfast_tracking_code),
+                });
+              }
+              const exOwnCid = String(ex.courier_consignment_id || '').trim();
+              const exOwnProvider = String(ex.courier_provider || '').trim().toLowerCase();
+              const isSameAsOriginal = origCourierList.some((o) => o.cid === exOwnCid && o.cid !== '');
+
+              const renderSnapshotCol = (
+                heading: string,
+                tone: 'previous' | 'last',
+                colItems: any[],
+                changedFlags: boolean[],
+                discountVal: number,
+                totalVal: number
+              ) => (
+                <div className="rounded-xl border border-outline-variant bg-surface-container-low p-4">
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold uppercase tracking-[0.06em] text-on-surface-muted">
+                      {heading}
+                    </span>
+                    <Badge tone={tone === 'last' ? 'primary' : 'neutral'}>
+                      {colItems.length} {colItems.length === 1 ? 'item' : 'items'}
+                    </Badge>
+                  </div>
+                  <div className="space-y-2.5">
+                    {colItems.map((it, i) => {
+                      const isChanged = changedFlags[i];
+                      return (
+                        <div
+                          key={`${tone}-${ex.id}-${i}`}
+                          className={cx(
+                            'flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-xs',
+                            isChanged && tone === 'previous'
+                              ? 'border-warning/60 bg-warning/[0.06]'
+                              : isChanged && tone === 'last'
+                                ? 'border-success/60 bg-success/[0.06]'
+                                : 'border-outline-variant bg-surface'
+                          )}
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <ProductThumb src={it.thumbnail_url} alt={it.product_name || 'Product'} size="sm" />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                {isChanged && (
+                                  <Badge tone={tone === 'previous' ? 'warning' : 'success'}>
+                                    {tone === 'previous' ? 'Old' : 'New'}
+                                  </Badge>
+                                )}
+                                <p className="truncate font-semibold text-on-surface">
+                                  {it.product_name || `Product #${it.product_id}`}
+                                </p>
+                              </div>
+                              <p className="mt-0.5 truncate text-[11px] text-on-surface-variant">
+                                {it.variation || 'Standard'}
+                                {it.sku ? ` · ${it.sku}` : ''}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="shrink-0 text-right tabular-nums">
+                            <p className="font-semibold text-on-surface">
+                              {it.quantity} × {formatCurrency2(it.unit_price)}
+                            </p>
+                            <p className="text-[11px] font-bold text-primary">{formatCurrency2(it.line_total)}</p>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-3 space-y-1 border-t border-outline-variant pt-2.5 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-on-surface-variant">
+                        {tone === 'previous' ? 'Previous Discount' : 'After Exchange Discount'}
+                      </span>
+                      <span className={cx('font-semibold tabular-nums', tone === 'last' ? 'text-accent-fg' : 'text-on-surface')}>
+                        {formatCurrency2(discountVal)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="font-semibold text-on-surface">
+                        {tone === 'previous' ? 'Previous Total' : 'Last Total'}
+                      </span>
+                      <span className="font-bold tabular-nums text-on-surface">{formatCurrency2(totalVal)}</span>
+                    </div>
+                  </div>
+                </div>
+              );
+
+              return (
+                <div key={ex.id} className="space-y-4 p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge tone="primary">Exchange #{exchanges.length - exIdx}</Badge>
+                      <span className="text-xs tabular-nums text-on-surface-variant">
+                        {formatDetailDateTime(ex.created_at)}
+                      </span>
+                      {ex.exchange_note && (
+                        <span className="rounded-md bg-surface-container px-2 py-0.5 text-xs text-on-surface-variant">
+                          {ex.exchange_note}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Side-by-side Courier IDs + Send to Courier button right beside Courier ID */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {origCourierList.map((oc, oIdx) => (
+                        <React.Fragment key={`orig-cid-${ex.id}-${oIdx}`}>
+                          <Badge tone="neutral">
+                            <CourierLogo provider={oc.provider} size={13} />
+                            <span className="font-mono text-[11px]">
+                              {oc.label}: {oc.provider.toUpperCase()} · {oc.cid}
+                            </span>
+                          </Badge>
+                        </React.Fragment>
+                      ))}
+
+                      {exOwnCid && !isSameAsOriginal && (
+                        <Badge tone="success">
+                          {exOwnProvider && <CourierLogo provider={exOwnProvider} size={13} />}
+                          <span className="font-mono text-[11px]">
+                            Exchange: {(exOwnProvider || 'courier').toUpperCase()} · {exOwnCid}
+                          </span>
+                        </Badge>
+                      )}
+
+                      {(!exOwnCid || isSameAsOriginal) && (
+                        <Button
+                          size="xs"
+                          variant="accent"
+                          iconLeft="local_shipping"
+                          disabled={bookingCourier}
+                          onClick={() => openExchangeCourierModal(ex)}
+                        >
+                          Send to Courier
+                        </Button>
+                      )}
+
+                      {paymentLedger.remaining_due > 0 && (
+                        <Button
+                          size="xs"
+                          variant="success"
+                          iconLeft="payments"
+                          onClick={openPayModal}
+                        >
+                          Pay Now
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Previous vs Last Products + Discount Comparison */}
+                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                    {renderSnapshotCol(
+                      'Previous product(s)',
+                      'previous',
+                      prevItems,
+                      prevMatchedFlags,
+                      Number(ex.previous_discount) || 0,
+                      Number(ex.previous_total) || 0
+                    )}
+                    {renderSnapshotCol(
+                      'Last product(s) after exchange',
+                      'last',
+                      nextItems,
+                      nextMatchedFlags,
+                      Number(ex.new_discount) || 0,
+                      Number(ex.new_total) || 0
+                    )}
+                  </div>
+
+                  {/* Stock Adjustments & Extra Payment Log */}
+                  {(stockAdj.length > 0 || Number(ex.extra_payable) > 0 || Number(ex.extra_collected) > 0) && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      {stockAdj.length > 0 && (
+                        <>
+                          <span className="font-semibold text-on-surface-variant">Stock changes (MySQL & SQLite):</span>
+                          {stockAdj.map((adj, aIdx) => (
+                            <React.Fragment key={`${ex.id}-adj-${aIdx}`}>
+                              <Badge tone={Number(adj.delta) > 0 ? 'success' : 'warning'}>
+                                {adj.product_name} ({adj.variation}): {Number(adj.delta) > 0 ? `+${adj.delta}` : adj.delta}
+                              </Badge>
+                            </React.Fragment>
+                          ))}
+                        </>
+                      )}
+                      {Number(ex.extra_payable) > 0 && (
+                        <Badge tone="neutral">Extra payable: {formatCurrency2(ex.extra_payable)}</Badge>
+                      )}
+                      {Number(ex.extra_collected) > 0 && (
+                        <Badge tone="success">
+                          Extra collected: {formatCurrency2(ex.extra_collected)}
+                          {ex.extra_payment_method ? ` (${String(ex.extra_payment_method).toUpperCase()})` : ''}
+                        </Badge>
+                      )}
+                      {Number(ex.extra_payable) > 0 && (
+                        <Badge tone={getExchangeCourierCodDue(ex) > 0 ? 'warning' : 'success'}>
+                          Courier COD due: {formatCurrency2(getExchangeCourierCodDue(ex))}
+                        </Badge>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </Card>
 
       {/* Pathao Store Selection Modal */}
@@ -762,7 +1417,12 @@ export default function OrderDetail() {
           if (!bookingCourier) setShowPathaoModal(false);
         }}
         size="md"
-        title="Select Store Name"
+        title={
+          <span className="inline-flex items-center gap-2">
+            <CourierLogo provider="pathao" size={20} />
+            <span>Select Pathao Store</span>
+          </span>
+        }
         footer={
           <>
             <Button variant="outline" onClick={() => setShowPathaoModal(false)} disabled={bookingCourier}>
@@ -770,12 +1430,14 @@ export default function OrderDetail() {
             </Button>
             <Button
               variant="primary"
+              className="!border-[#e83330] !bg-[#e83330] !text-white hover:!border-[#cf2825] hover:!bg-[#cf2825]"
               onClick={handleConfirmPathaoBooking}
               isLoading={bookingCourier}
               loadingText="Creating…"
               disabled={loadingPathaoStores || !selectedPathaoStoreId}
             >
-              Confirm
+              <CourierLogo provider="pathao" size={16} />
+              <span>Confirm</span>
             </Button>
           </>
         }
@@ -837,11 +1499,16 @@ export default function OrderDetail() {
           if (!bookingCourier) setShowSteadfastModal(false);
         }}
         size="sm"
-        title="Steadfast Courier"
+        title={
+          <span className="inline-flex items-center gap-2">
+            <CourierLogo provider="steadfast" size={18} />
+            <span>Steadfast Courier</span>
+          </span>
+        }
       >
         <div className="flex flex-col items-center py-3 text-center">
-          <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-warning/15 text-warning">
-            <Icon name="warning" size={32} />
+          <div className="mb-4 flex h-14 w-14 items-center justify-center bg-transparent">
+            <CourierLogo provider="steadfast" size={44} />
           </div>
           <p className="text-base font-semibold text-on-surface">
             Would you like to create this order in Steadfast Courier?
@@ -856,13 +1523,260 @@ export default function OrderDetail() {
             </Button>
             <Button
               variant="primary"
-              className="!border-emerald-600 !bg-emerald-500 !text-white hover:!bg-emerald-600"
+              className="!border-[#00a862] !bg-[#00a862] !text-white hover:!border-[#009154] hover:!bg-[#009154]"
               onClick={handleConfirmSteadfastBooking}
               isLoading={bookingCourier}
               loadingText="Creating…"
             >
-              Confirm
+              <CourierLogo provider="steadfast" size={16} />
+              <span>Confirm</span>
             </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Send Exchange Order to Courier Modal */}
+      <Modal
+        open={Boolean(exchangeCourierTarget)}
+        onClose={() => {
+          if (!bookingCourier) setExchangeCourierTarget(null);
+        }}
+        size="md"
+        title={
+          <span className="inline-flex items-center gap-2">
+            <Icon name="local_shipping" size={18} className="text-primary" />
+            <span>Send Exchange Order to Courier</span>
+          </span>
+        }
+        description="Book a courier parcel for this exchanged order."
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setExchangeCourierTarget(null)} disabled={bookingCourier}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              className={
+                exchangeCourierProvider === 'pathao'
+                  ? '!border-[#e83330] !bg-[#e83330] !text-white hover:!border-[#cf2825] hover:!bg-[#cf2825]'
+                  : '!border-[#00a862] !bg-[#00a862] !text-white hover:!border-[#009154] hover:!bg-[#009154]'
+              }
+              onClick={handleConfirmExchangeCourierBooking}
+              isLoading={bookingCourier}
+              loadingText="Booking…"
+              disabled={exchangeCourierProvider === 'pathao' && (loadingPathaoStores || !selectedPathaoStoreId)}
+            >
+              <CourierLogo provider={exchangeCourierProvider} size={15} />
+              <span>Send to {exchangeCourierProvider === 'pathao' ? 'Pathao' : 'Steadfast'}</span>
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            {(['pathao', 'steadfast'] as const).map((prov) => {
+              const selected = exchangeCourierProvider === prov;
+              return (
+                <button
+                  key={prov}
+                  type="button"
+                  onClick={() => {
+                    setExchangeCourierProvider(prov);
+                    if (prov === 'pathao' && pathaoStores.length === 0) loadPathaoStoresForModal();
+                  }}
+                  className={cx(
+                    'flex items-center justify-center gap-2.5 rounded-xl border px-4 py-3 text-sm font-semibold transition-colors',
+                    selected
+                      ? 'border-primary bg-primary-soft/50 text-on-surface'
+                      : 'border-outline-variant bg-surface text-on-surface-variant hover:bg-surface-hover'
+                  )}
+                >
+                  <CourierLogo provider={prov} size={20} />
+                  <span>{prov === 'pathao' ? 'Pathao' : 'Steadfast'}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div>
+            <label htmlFor="ex-cod-amt" className="ui-label">
+              COD Amount to Collect (৳)
+            </label>
+            <input
+              id="ex-cod-amt"
+              type="number"
+              min="0"
+              step="1"
+              value={exchangeCodInput}
+              onChange={(e) => setExchangeCodInput(e.target.value)}
+              className="ui-input tabular-nums"
+            />
+            <p className="ui-hint">
+              {String(order.payment_status || '').trim().toLowerCase() === 'paid'
+                ? `Payment Status is Paid — pre-filled with remaining extra amount due (${formatCurrency2(exchangeCodInput)}).`
+                : `Payment Status is Unpaid — pre-filled with full order amount (${formatCurrency2(exchangeCodInput)}).`}
+            </p>
+          </div>
+
+          {exchangeCourierProvider === 'pathao' && (
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-on-surface">Pathao Store</p>
+              {loadingPathaoStores ? (
+                <div className="flex items-center gap-2 py-4 text-xs text-on-surface-variant">
+                  <Icon name="progress_activity" size={16} className="animate-spin text-primary" />
+                  Loading Pathao stores…
+                </div>
+              ) : pathaoStoresError ? (
+                <div className="rounded-lg border border-error/30 bg-error/[0.06] px-3 py-2 text-xs text-error">
+                  {pathaoStoresError}
+                </div>
+              ) : (
+                <div className="max-h-48 space-y-2 overflow-y-auto">
+                  {pathaoStores.map((store) => {
+                    const selected = Number(selectedPathaoStoreId) === Number(store.store_id);
+                    return (
+                      <label
+                        key={store.store_id}
+                        className={cx(
+                          'flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 text-xs transition-colors',
+                          selected ? 'border-primary bg-primary-soft/40' : 'border-outline-variant hover:bg-surface-container-low'
+                        )}
+                      >
+                        <input
+                          type="radio"
+                          name="ex-pathao-store"
+                          checked={selected}
+                          onChange={() => setSelectedPathaoStoreId(Number(store.store_id))}
+                          className="mt-0.5 accent-primary"
+                        />
+                        <div className="min-w-0">
+                          <p className="font-medium text-on-surface">{store.store_name}</p>
+                          {store.store_address && <p className="text-[11px] text-on-surface-muted">{store.store_address}</p>}
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      {/* Pay Now (Full / Partial Payment) Modal */}
+      <Modal
+        open={showPayModal}
+        onClose={() => {
+          if (!savingPayment) setShowPayModal(false);
+        }}
+        as="form"
+        onSubmit={handleRecordPayment}
+        size="sm"
+        title={
+          <span className="inline-flex items-center gap-2">
+            <Icon name="payments" size={18} className="text-primary" />
+            <span>Record Order Payment</span>
+          </span>
+        }
+        description={`Order #${order.code || order.id} — Record full or partial payment with date.`}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setShowPayModal(false)} disabled={savingPayment}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" iconLeft="save" isLoading={savingPayment} loadingText="Saving…">
+              Save payment
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-3 gap-2 rounded-xl border border-outline-variant bg-surface-container-low p-3 text-xs">
+            <div>
+              <span className="block text-on-surface-muted">Total</span>
+              <span className="font-bold tabular-nums text-on-surface">{formatCurrency2(paymentLedger.grand_total)}</span>
+            </div>
+            <div>
+              <span className="block text-on-surface-muted">Paid</span>
+              <span className="font-bold tabular-nums text-success">{formatCurrency2(paymentLedger.total_paid)}</span>
+            </div>
+            <div>
+              <span className="block text-on-surface-muted">Due</span>
+              <span className="font-bold tabular-nums text-warning">{formatCurrency2(paymentLedger.remaining_due)}</span>
+            </div>
+          </div>
+
+          <div>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label htmlFor="od-pay-amt" className="ui-label !mb-0">
+                Payment Amount (৳)
+              </label>
+              <button
+                type="button"
+                onClick={() => setPayAmountInput(String(Math.round(paymentLedger.remaining_due * 100) / 100))}
+                className="text-[11px] font-semibold text-primary hover:underline"
+              >
+                Full Due ({formatCurrency2(paymentLedger.remaining_due)})
+              </button>
+            </div>
+            <input
+              id="od-pay-amt"
+              type="number"
+              min="1"
+              max={paymentLedger.remaining_due}
+              step="any"
+              required
+              value={payAmountInput}
+              onChange={(e) => setPayAmountInput(e.target.value)}
+              className="ui-input text-base font-bold tabular-nums"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="od-pay-date" className="ui-label">
+                Payment Date
+              </label>
+              <input
+                id="od-pay-date"
+                type="date"
+                required
+                value={payDateInput}
+                onChange={(e) => setPayDateInput(e.target.value)}
+                className="ui-input tabular-nums"
+              />
+            </div>
+            <div>
+              <label htmlFor="od-pay-method" className="ui-label">
+                Method
+              </label>
+              <select
+                id="od-pay-method"
+                value={payMethodInput}
+                onChange={(e) => setPayMethodInput(e.target.value)}
+                className="ui-input"
+              >
+                <option value="cash">Cash</option>
+                <option value="bkash">bKash</option>
+                <option value="nagad">Nagad</option>
+                <option value="card">Card</option>
+                <option value="bank">Bank</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="od-pay-note" className="ui-label">
+              Note (optional)
+            </label>
+            <input
+              id="od-pay-note"
+              type="text"
+              placeholder="e.g. Partial cash received at counter"
+              value={payNoteInput}
+              onChange={(e) => setPayNoteInput(e.target.value)}
+              className="ui-input"
+            />
           </div>
         </div>
       </Modal>

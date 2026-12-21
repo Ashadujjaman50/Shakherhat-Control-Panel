@@ -2,10 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import Button from '../components/ui/Button.js';
 import Icon from '../components/ui/Icon.js';
 import {
-  Avatar, Badge, Card, CardHeader, EmptyState, Field, InlineAlert, KeyValue, Modal, PageHeader, ProductThumb, SearchInput, cx,
+  Avatar, Badge, Card, CardHeader, CourierLogo, EmptyState, Field, InlineAlert, KeyValue, Modal, PageHeader, ProductThumb, SearchInput, cx,
 } from '../components/ui/primitives.js';
 import { useFeedback } from '../components/ui/feedback.js';
 import { formatBDT } from '../utils/orderHelpers.js';
+import { SteadfastRiskCheck } from '../components/SteadfastInsights.js';
 
 interface CustomerRecord {
   key: string;
@@ -898,23 +899,26 @@ export default function POS() {
                   </div>
 
                   {selectedCustomer && (
-                    <div className="flex items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary-soft/60 px-3.5 py-2.5">
-                      <div className="flex min-w-0 items-center gap-3">
-                        <Avatar name={selectedCustomer.name} size={32} />
-                        <div className="min-w-0">
-                          <p className="flex flex-wrap items-center gap-2 text-sm font-semibold text-on-surface">
-                            {selectedCustomer.name}
-                            <Badge tone="primary">{selectedCustomer.phone}</Badge>
-                            <Badge tone={activeCustomerSource.key === 'registered' ? 'success' : 'neutral'}>{activeCustomerSource.label}</Badge>
-                          </p>
-                          <p className="truncate text-xs text-on-surface-variant">
-                            {selectedCustomer.address} · {selectedCustomer.orderCount} previous orders
-                          </p>
+                    <div className="rounded-xl border border-primary/30 bg-primary-soft/60 px-3.5 py-2.5">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <Avatar name={selectedCustomer.name} size={32} />
+                          <div className="min-w-0">
+                            <p className="flex flex-wrap items-center gap-2 text-sm font-semibold text-on-surface">
+                              {selectedCustomer.name}
+                              <Badge tone="primary">{selectedCustomer.phone}</Badge>
+                              <Badge tone={activeCustomerSource.key === 'registered' ? 'success' : 'neutral'}>{activeCustomerSource.label}</Badge>
+                            </p>
+                            <p className="truncate text-xs text-on-surface-variant">
+                              {selectedCustomer.address} · {selectedCustomer.orderCount} previous orders
+                            </p>
+                          </div>
                         </div>
+                        <Button variant="ghost" size="sm" iconLeft="close" onClick={() => setSelectedCustomer(null)}>
+                          Clear
+                        </Button>
                       </div>
-                      <Button variant="ghost" size="sm" iconLeft="close" onClick={() => setSelectedCustomer(null)}>
-                        Clear
-                      </Button>
+                      <SteadfastRiskCheck phone={selectedCustomer.phone} compact />
                     </div>
                   )}
                 </>
@@ -1034,10 +1038,19 @@ export default function POS() {
                   <option value="steadfast">Send to Steadfast</option>
                 </select>
                 <span
-                  className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg border border-outline-variant bg-surface-container-low text-on-surface-variant"
+                  className={cx(
+                    'flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg text-on-surface-variant',
+                    courierChoice === 'pathao' || courierChoice === 'steadfast'
+                      ? 'bg-transparent'
+                      : 'border border-outline-variant bg-surface-container-low'
+                  )}
                   title="Courier booking"
                 >
-                  <Icon name="local_shipping" size={16} />
+                  {courierChoice === 'pathao' || courierChoice === 'steadfast' ? (
+                    <CourierLogo provider={courierChoice} size={22} />
+                  ) : (
+                    <Icon name="local_shipping" size={16} />
+                  )}
                 </span>
               </div>
 
@@ -1323,7 +1336,14 @@ export default function POS() {
                   <KeyValue label="Shipping"><span className="tabular-nums">{formatBDT(shippingCost)}</span></KeyValue>
                   <KeyValue label="Discount"><span className="tabular-nums">{formatBDT(discount)}</span></KeyValue>
                   <KeyValue label="Courier">
-                    {courierChoice === 'none' ? 'Manual' : courierChoice === 'pathao' ? 'Pathao' : 'Steadfast'}
+                    {courierChoice === 'none' ? (
+                      'Manual'
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5">
+                        <CourierLogo provider={courierChoice} size={15} />
+                        <span>{courierChoice === 'pathao' ? 'Pathao' : 'Steadfast'}</span>
+                      </span>
+                    )}
                   </KeyValue>
                   <KeyValue label={<span className="text-sm font-bold text-on-surface">Total</span>}>
                     <span className="text-base font-bold tabular-nums text-on-surface">{formatBDT(grandTotal)}</span>

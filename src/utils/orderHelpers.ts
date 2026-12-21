@@ -107,3 +107,66 @@ export function formatLocalDateTime(value: string | Date | null | undefined): st
   if (Number.isNaN(d.getTime())) return '';
   return d.toLocaleString();
 }
+
+function extractLocalCalendarDate(raw: any): string {
+  if (!raw) return '';
+  const s = String(raw).trim();
+  if (!/[zZ]|[+-]\d{2}:?\d{2}$/.test(s)) {
+    const m = /^(\d{4}-\d{2}-\d{2})/.exec(s);
+    if (m) return m[1];
+  }
+  const d = raw instanceof Date ? raw : new Date(s);
+  if (Number.isNaN(d.getTime())) return '';
+  return getLocalDateString(d);
+}
+
+export function getOrderItemEditEligibility(order: any): {
+  allowed: boolean;
+  isCourierBooked: boolean;
+  bookedDate: string;
+  reason?: string;
+} {
+  if (!order) return { allowed: false, isCourierBooked: false, bookedDate: '', reason: 'Order not selected.' };
+  const ds = String(order.delivery_status || '').toLowerCase().trim();
+  const isCourierBooked = Boolean(
+    String(order.pathao_consignment_id || '').trim() ||
+      String(order.steadfast_consignment_id || '').trim() ||
+      String(order.steadfast_tracking_code || '').trim()
+  );
+
+  let bookedRaw: any = order.created_at;
+  try {
+    const history =
+      typeof order.delivery_status_update_datetime === 'string' && order.delivery_status_update_datetime.trim()
+        ? JSON.parse(order.delivery_status_update_datetime)
+        : order.delivery_status_update_datetime;
+    if (history && typeof history === 'object' && history.courier_booked) {
+      bookedRaw = history.courier_booked;
+    }
+  } catch {
+    // fallback to created_at
+  }
+
+  const bookedDate = extractLocalCalendarDate(bookedRaw);
+  const todayDate = getLocalDateString(new Date());
+
+  if (['delivered', 'cancelled'].includes(ds)) {
+    return {
+      allowed: false,
+      isCourierBooked,
+      bookedDate,
+      reason: `Order is already ${ds}. Item editing is locked — use Exchange instead.`,
+    };
+  }
+
+  if (isCourierBooked && bookedDate && bookedDate !== todayDate) {
+    return {
+      allowed: false,
+      isCourierBooked,
+      bookedDate,
+      reason: `Booked to courier on ${bookedDate}. Items can only be edited before booking or on the booking day — only Exchange is allowed now.`,
+    };
+  }
+
+  return { allowed: true, isCourierBooked, bookedDate };
+}

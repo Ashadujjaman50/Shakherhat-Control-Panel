@@ -20,6 +20,7 @@ const ICONS: Record<string, LucideIcon> = {
   package_2: Package,
   inventory: Package,
   point_of_sale: Store,
+  store: Store,
   inventory_2: Boxes,
   account_balance_wallet: Wallet,
   groups: Users,
@@ -39,6 +40,7 @@ const ICONS: Record<string, LucideIcon> = {
   delete: Trash2,
   download: Download,
   edit_note: PencilLine,
+  exchange: ArrowLeftRight,
   logout: LogOut,
   refresh: RefreshCw,
   sync: RefreshCw,
@@ -56,6 +58,7 @@ const ICONS: Record<string, LucideIcon> = {
   chevron_left: ChevronLeft,
   chevron_right: ChevronRight,
   chevron_down: ChevronDown,
+  expand_more: ChevronDown,
   arrow_forward: ArrowRight,
 
   // Objects / status

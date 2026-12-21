@@ -1,5 +1,5 @@
 import express from 'express';
-import { getDb } from '../sqlite.js';
+import { getDb, getPurchasePricingConfig } from '../sqlite.js';
 import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
@@ -440,7 +440,7 @@ router.post('/steadfast', async (req, res) => {
         updated_at = CURRENT_TIMESTAMP
     `).run(
       envUpdates.SMS_GATEWAY_URL,
-      default_packaging_cost !== undefined ? Number(default_packaging_cost) : (existingDef?.default_packaging_cost ?? 15),
+      default_packaging_cost !== undefined ? Math.max(0, Number(default_packaging_cost) || 0) : (existingDef?.default_packaging_cost ?? 0),
       sms_sender_id ?? existingDef?.sender_id ?? ''
     );
 
@@ -450,7 +450,7 @@ router.post('/steadfast', async (req, res) => {
         : saveAction === 'SAVE_SMS_API'
           ? 'Saved SMS Gateway API credentials to .env and sender ID to SQLite.'
           : saveAction === 'SAVE_OPERATIONAL_DEFAULTS'
-            ? `Saved default packaging cost (৳${Number(default_packaging_cost) || 15}) to SQLite.`
+            ? `Saved default packaging cost (৳${Math.max(0, Number(default_packaging_cost) || 0)}) to SQLite.`
             : 'Saved Steadfast & SMS keys to .env and defaults to SQLite.';
 
     await logPathaoAction(saveAction, 'SUCCESS', saveDetails);
@@ -468,6 +468,18 @@ router.post('/test-steadfast', async (req, res) => {
       throw new Error('Missing Steadfast API Key or Secret Key in .env. Please save them first.');
     }
 
+    // Check public /ping first so connectivity issues never trigger 401 -> 429 lockout
+    const pingRes = await fetch(`${sf.baseUrl}/ping`, { method: 'GET' });
+    let pingData: any = null;
+    try {
+      pingData = await pingRes.json();
+    } catch {
+      pingData = null;
+    }
+    if (!pingRes.ok || pingData?.status !== 200) {
+      throw new Error(`Steadfast server unreachable (/ping HTTP ${pingRes.status}). Check Base URL or network.`);
+    }
+
     const response = await fetch(`${sf.baseUrl}/get_balance`, {
       method: 'GET',
       headers: {
@@ -481,8 +493,8 @@ router.post('/test-steadfast', async (req, res) => {
       throw new Error(data?.message || 'Steadfast authentication failed.');
     }
 
-    await logPathaoAction('TEST_STEADFAST_API', 'SUCCESS', JSON.stringify(data));
-    res.json({ success: true, message: 'Steadfast API connected!', data });
+    await logPathaoAction('TEST_STEADFAST_API', 'SUCCESS', JSON.stringify({ ping: pingData?.time, ...data }));
+    res.json({ success: true, message: 'Steadfast API connected!', ping: pingData, data });
   } catch (err: any) {
     await logPathaoAction('TEST_STEADFAST_API', 'ERROR', err.message);
     res.status(500).json({ error: err.message });
@@ -576,7 +588,7 @@ router.put('/print', (req, res) => {
     const footerNote = String(body.footer_note ?? '').trim().slice(0, 200);
     const logoDataUrl = String(body.logo_data_url ?? '').trim();
 
-    if (logoDataUrl && !/^data:image\/(png|jpeg|jpg|webp|svg\+xml|gif);base64,/i.test(logoDataUrl)) {
+    if (logoDataUrl && logoDataUrl !== 'none' && !/^data:image\/(png|jpeg|jpg|webp|svg\+xml|gif);base64,/i.test(logoDataUrl)) {
       return res.status(400).json({ error: 'Invalid logo image format.' });
     }
     if (logoDataUrl.length > 3_500_000) {
@@ -602,6 +614,54 @@ router.put('/print', (req, res) => {
     res.json({ success: true, settings: saved });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/purchase-pricing', (_req, res) => {
+  try {
+    const db = getDb();
+    res.json({ success: true, settings: getPurchasePricingConfig(db) });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/purchase-pricing', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const parsePct = (val: any, label: string) => {
+      const n = Number(val);
+      if (!Number.isFinite(n) || n < 0 || n > 500) {
+        throw new Error(`${label} must be between 0% and 500%.`);
+      }
+      return Math.round(n * 100) / 100;
+    };
+
+    const mktPct = parsePct(body.marketing_cost_pct, 'Marketing cost %');
+    const margin1Pct = parsePct(body.profit_margin_1_pct, 'Profit margin 1 %');
+    const margin2Pct = parsePct(body.profit_margin_2_pct, 'Profit margin 2 %');
+
+    const db = getDb();
+    db.prepare(`INSERT OR IGNORE INTO app_settings (id, theme) VALUES (1, 'dark')`).run();
+    db.prepare(
+      `UPDATE app_settings
+       SET marketing_cost_pct = ?,
+           profit_margin_1_pct = ?,
+           profit_margin_2_pct = ?,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = 1`
+    ).run(mktPct, margin1Pct, margin2Pct);
+
+    await logPathaoAction(
+      'SAVE_PURCHASE_PRICING',
+      'SUCCESS',
+      `Marketing: ${mktPct}%, Margin 1: ${margin1Pct}%, Margin 2: ${margin2Pct}%`
+    );
+
+    res.json({ success: true, settings: getPurchasePricingConfig(db) });
+  } catch (err: any) {
+    await logPathaoAction('SAVE_PURCHASE_PRICING', 'ERROR', err.message);
+    res.status(400).json({ error: err.message });
   }
 });
 

@@ -61,6 +61,9 @@ export function initSqliteDb() {
       CREATE TABLE IF NOT EXISTS app_settings (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         theme TEXT DEFAULT 'dark',
+        marketing_cost_pct REAL NOT NULL DEFAULT 25,
+        profit_margin_1_pct REAL NOT NULL DEFAULT 25,
+        profit_margin_2_pct REAL NOT NULL DEFAULT 28,
         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
       );
 
@@ -96,7 +99,7 @@ export function initSqliteDb() {
         api_key TEXT,
         secret_key TEXT,
         base_url TEXT,
-        default_packaging_cost REAL DEFAULT 15,
+        default_packaging_cost REAL DEFAULT 0,
         sender_id TEXT,
         extra_json TEXT,
         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -123,12 +126,57 @@ export function initSqliteDb() {
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
       );
 
+      CREATE TABLE IF NOT EXISTS order_exchanges (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_id TEXT NOT NULL,
+        order_code TEXT DEFAULT '',
+        customer_name TEXT DEFAULT '',
+        customer_phone TEXT DEFAULT '',
+        previous_items_json TEXT NOT NULL DEFAULT '[]',
+        new_items_json TEXT NOT NULL DEFAULT '[]',
+        stock_adjustments_json TEXT NOT NULL DEFAULT '[]',
+        previous_subtotal REAL NOT NULL DEFAULT 0,
+        new_subtotal REAL NOT NULL DEFAULT 0,
+        previous_discount REAL NOT NULL DEFAULT 0,
+        new_discount REAL NOT NULL DEFAULT 0,
+        shipping_cost REAL NOT NULL DEFAULT 0,
+        previous_total REAL NOT NULL DEFAULT 0,
+        new_total REAL NOT NULL DEFAULT 0,
+        extra_payable REAL NOT NULL DEFAULT 0,
+        extra_collected REAL NOT NULL DEFAULT 0,
+        extra_payment_method TEXT DEFAULT '',
+        extra_collected_at DATETIME,
+        payment_status_snapshot TEXT DEFAULT '',
+        exchange_note TEXT DEFAULT '',
+        courier_provider TEXT DEFAULT '',
+        courier_consignment_id TEXT DEFAULT '',
+        courier_tracking_code TEXT DEFAULT '',
+        courier_status TEXT DEFAULT '',
+        courier_delivery_fee REAL DEFAULT 0,
+        courier_booked_at DATETIME,
+        created_by TEXT DEFAULT 'admin',
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS order_payments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_id TEXT NOT NULL,
+        order_code TEXT DEFAULT '',
+        amount REAL NOT NULL DEFAULT 0,
+        payment_method TEXT DEFAULT 'cash',
+        payment_date TEXT NOT NULL,
+        note TEXT DEFAULT '',
+        source TEXT DEFAULT 'manual',
+        created_by TEXT DEFAULT 'admin',
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+
       CREATE TABLE IF NOT EXISTS order_expenses (
         order_id TEXT PRIMARY KEY,
         courier_provider TEXT,
         delivery_fee REAL DEFAULT 0,
         return_fee REAL DEFAULT 0,
-        packaging_cost REAL DEFAULT 15,
+        packaging_cost REAL DEFAULT 0,
         other_cost REAL DEFAULT 0,
         is_return_loss INTEGER DEFAULT 0,
         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -143,18 +191,108 @@ export function initSqliteDb() {
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
       );
 
+      CREATE TABLE IF NOT EXISTS suppliers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        phone TEXT DEFAULT '',
+        email TEXT DEFAULT '',
+        address TEXT DEFAULT '',
+        market TEXT DEFAULT '',
+        note TEXT DEFAULT '',
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS purchase_orders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        po_code TEXT DEFAULT '',
+        supplier_name TEXT NOT NULL DEFAULT '',
+        purchase_date TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'ordered',
+        note TEXT DEFAULT '',
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+
       CREATE TABLE IF NOT EXISTS product_purchases (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
+        po_id INTEGER,
+        order_code TEXT DEFAULT '',
         product_id INTEGER NOT NULL,
         product_name TEXT NOT NULL,
         variation TEXT DEFAULT '',
+        items_json TEXT DEFAULT '[]',
+        ordered_items_json TEXT DEFAULT '[]',
         supplier TEXT DEFAULT '',
         qty INTEGER NOT NULL DEFAULT 1,
+        ordered_qty INTEGER NOT NULL DEFAULT 0,
+        rate_per_pcs REAL NOT NULL DEFAULT 0,
+        product_price_total REAL NOT NULL DEFAULT 0,
+        discount_amount REAL NOT NULL DEFAULT 0,
+        cn_courier_cost REAL NOT NULL DEFAULT 0,
+        weight REAL NOT NULL DEFAULT 0,
+        shipping_rate REAL NOT NULL DEFAULT 0,
+        shipping_cost_total REAL NOT NULL DEFAULT 0,
+        shipping_cost_per_product REAL NOT NULL DEFAULT 0,
+        bd_transport_per_pc REAL NOT NULL DEFAULT 0,
+        bd_transport_total REAL NOT NULL DEFAULT 0,
+        packaging_per_pc REAL NOT NULL DEFAULT 0,
+        packaging_total REAL NOT NULL DEFAULT 0,
+        platform_charge_per_pc REAL NOT NULL DEFAULT 0,
+        demurrage_charge_per_pc REAL NOT NULL DEFAULT 0,
+        marketing_cost_per_product REAL NOT NULL DEFAULT 0,
+        marketing_total REAL NOT NULL DEFAULT 0,
+        sub_total REAL NOT NULL DEFAULT 0,
+        final_per_product_cost REAL NOT NULL DEFAULT 0,
+        profit_margin_25 REAL NOT NULL DEFAULT 0,
+        profit_margin_28 REAL NOT NULL DEFAULT 0,
+        final_price REAL NOT NULL DEFAULT 0,
         unit_cost REAL NOT NULL DEFAULT 0,
         total_cost REAL NOT NULL DEFAULT 0,
+        supplier_bill_amount REAL,
+        supplier_bill_mode TEXT NOT NULL DEFAULT 'full_logistics',
+        status TEXT NOT NULL DEFAULT 'active',
+        order_status TEXT NOT NULL DEFAULT 'received',
+        received_at DATETIME,
+        qty_adjustment_note TEXT DEFAULT '',
+        cancelled_at DATETIME,
+        cancel_reason TEXT DEFAULT '',
+        refund_amount REAL NOT NULL DEFAULT 0,
         purchase_date TEXT NOT NULL,
         synced_to_mysql INTEGER DEFAULT 1,
         note TEXT DEFAULT '',
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS purchase_qty_adjustments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        purchase_id INTEGER NOT NULL,
+        previous_qty INTEGER NOT NULL DEFAULT 0,
+        new_qty INTEGER NOT NULL DEFAULT 0,
+        delta_qty INTEGER NOT NULL DEFAULT 0,
+        previous_items_json TEXT DEFAULT '[]',
+        new_items_json TEXT DEFAULT '[]',
+        previous_total REAL NOT NULL DEFAULT 0,
+        new_total REAL NOT NULL DEFAULT 0,
+        stock_synced INTEGER DEFAULT 1,
+        reason TEXT DEFAULT '',
+        created_by TEXT DEFAULT 'admin',
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS supplier_payments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        supplier_name TEXT NOT NULL DEFAULT '',
+        po_id INTEGER,
+        purchase_id INTEGER,
+        order_code TEXT DEFAULT '',
+        entry_type TEXT NOT NULL DEFAULT 'payment',
+        amount REAL NOT NULL DEFAULT 0,
+        payment_method TEXT DEFAULT 'cash',
+        payment_date TEXT NOT NULL,
+        note TEXT DEFAULT '',
+        created_by TEXT DEFAULT 'admin',
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
       );
 
@@ -206,6 +344,108 @@ export function initSqliteDb() {
       db.exec(`ALTER TABLE pathao_api_logs ADD COLUMN is_read INTEGER DEFAULT 0`);
     } catch {
       // Column already exists
+    }
+
+    const purchaseAlterCols: [string, string][] = [
+      ['order_code', "TEXT DEFAULT ''"],
+      ['items_json', "TEXT DEFAULT '[]'"],
+      ['rate_per_pcs', 'REAL NOT NULL DEFAULT 0'],
+      ['product_price_total', 'REAL NOT NULL DEFAULT 0'],
+      ['cn_courier_cost', 'REAL NOT NULL DEFAULT 0'],
+      ['weight', 'REAL NOT NULL DEFAULT 0'],
+      ['shipping_rate', 'REAL NOT NULL DEFAULT 0'],
+      ['shipping_cost_total', 'REAL NOT NULL DEFAULT 0'],
+      ['shipping_cost_per_product', 'REAL NOT NULL DEFAULT 0'],
+      ['bd_transport_per_pc', 'REAL NOT NULL DEFAULT 0'],
+      ['bd_transport_total', 'REAL NOT NULL DEFAULT 0'],
+      ['packaging_per_pc', 'REAL NOT NULL DEFAULT 0'],
+      ['packaging_total', 'REAL NOT NULL DEFAULT 0'],
+      ['platform_charge_per_pc', 'REAL NOT NULL DEFAULT 0'],
+      ['demurrage_charge_per_pc', 'REAL NOT NULL DEFAULT 0'],
+      ['marketing_cost_per_product', 'REAL NOT NULL DEFAULT 0'],
+      ['marketing_total', 'REAL NOT NULL DEFAULT 0'],
+      ['sub_total', 'REAL NOT NULL DEFAULT 0'],
+      ['final_per_product_cost', 'REAL NOT NULL DEFAULT 0'],
+      ['profit_margin_25', 'REAL NOT NULL DEFAULT 0'],
+      ['profit_margin_28', 'REAL NOT NULL DEFAULT 0'],
+      ['marketing_pct', 'REAL NOT NULL DEFAULT 25'],
+      ['profit_margin_1_pct', 'REAL NOT NULL DEFAULT 25'],
+      ['profit_margin_2_pct', 'REAL NOT NULL DEFAULT 28'],
+      ['final_price', 'REAL NOT NULL DEFAULT 0'],
+      ['po_id', 'INTEGER'],
+      ['ordered_qty', 'INTEGER NOT NULL DEFAULT 0'],
+      ['ordered_items_json', "TEXT DEFAULT '[]'"],
+      ['supplier_bill_amount', 'REAL'],
+      ['discount_amount', 'REAL NOT NULL DEFAULT 0'],
+      ['supplier_bill_mode', "TEXT NOT NULL DEFAULT 'full_logistics'"],
+      ['status', "TEXT NOT NULL DEFAULT 'active'"],
+      ['order_status', "TEXT NOT NULL DEFAULT 'received'"],
+      ['received_at', 'DATETIME'],
+      ['qty_adjustment_note', "TEXT DEFAULT ''"],
+      ['cancelled_at', 'DATETIME'],
+      ['cancel_reason', "TEXT DEFAULT ''"],
+      ['refund_amount', 'REAL NOT NULL DEFAULT 0'],
+      ['updated_at', 'DATETIME'],
+    ];
+    for (const [col, def] of purchaseAlterCols) {
+      try {
+        db.exec(`ALTER TABLE product_purchases ADD COLUMN ${col} ${def}`);
+      } catch {
+        // Column already exists
+      }
+    }
+
+    try {
+      db.exec('ALTER TABLE supplier_payments ADD COLUMN po_id INTEGER');
+    } catch {
+      // Column already exists
+    }
+
+    // Backfill ordered_qty, ordered_items_json, and order_status for pre-existing purchase batches
+    try {
+      db.exec(`
+        UPDATE product_purchases
+        SET ordered_qty = qty
+        WHERE ordered_qty = 0 AND qty > 0;
+        UPDATE product_purchases
+        SET ordered_items_json = items_json
+        WHERE (ordered_items_json IS NULL OR ordered_items_json = '' OR ordered_items_json = '[]')
+          AND items_json IS NOT NULL AND items_json != '' AND items_json != '[]';
+        UPDATE product_purchases
+        SET order_status = 'cancelled'
+        WHERE LOWER(COALESCE(status, 'active')) = 'cancelled' AND LOWER(COALESCE(order_status, 'received')) != 'cancelled';
+      `);
+    } catch {
+      // Non-fatal backfill notice
+    }
+
+    const appSettingsAlterCols: [string, string][] = [
+      ['marketing_cost_pct', 'REAL NOT NULL DEFAULT 25'],
+      ['profit_margin_1_pct', 'REAL NOT NULL DEFAULT 25'],
+      ['profit_margin_2_pct', 'REAL NOT NULL DEFAULT 28'],
+      ['updated_at', 'DATETIME'],
+    ];
+    for (const [col, def] of appSettingsAlterCols) {
+      try {
+        db.exec(`ALTER TABLE app_settings ADD COLUMN ${col} ${def}`);
+      } catch {
+        // Column already exists
+      }
+    }
+
+    const exchangeAlterCols: [string, string][] = [
+      ['extra_payable', 'REAL NOT NULL DEFAULT 0'],
+      ['extra_collected', 'REAL NOT NULL DEFAULT 0'],
+      ['extra_payment_method', "TEXT DEFAULT ''"],
+      ['extra_collected_at', 'DATETIME'],
+      ['payment_status_snapshot', "TEXT DEFAULT ''"],
+    ];
+    for (const [col, def] of exchangeAlterCols) {
+      try {
+        db.exec(`ALTER TABLE order_exchanges ADD COLUMN ${col} ${def}`);
+      } catch {
+        // Column already exists
+      }
     }
 
     const count = db.prepare('SELECT COUNT(*) as count FROM pathao_credentials').get();
@@ -278,16 +518,48 @@ export function initSqliteDb() {
     // Seed courier_configs rows if missing
     db.prepare(`
       INSERT OR IGNORE INTO courier_configs (provider, api_key, secret_key, base_url, default_packaging_cost, sender_id)
-      VALUES ('steadfast', '', '', 'https://portal.packzy.com/api/v1', 15, '')
+      VALUES ('steadfast', '', '', 'https://portal.packzy.com/api/v1', 0, '')
     `).run();
 
     db.prepare(`
       INSERT OR IGNORE INTO courier_configs (provider, api_key, secret_key, base_url, default_packaging_cost, sender_id)
-      VALUES ('defaults', '', '', '', 15, 'SHAKHERHAT')
+      VALUES ('defaults', '', '', '', 0, 'SHAKHERHAT')
     `).run();
 
     return db;
   } catch (e) {
     console.error('SQLite initialization notice:', e);
   }
+}
+
+export interface PurchasePricingConfig {
+  marketing_cost_pct: number;
+  profit_margin_1_pct: number;
+  profit_margin_2_pct: number;
+}
+
+export const DEFAULT_PURCHASE_PRICING: PurchasePricingConfig = {
+  marketing_cost_pct: 25,
+  profit_margin_1_pct: 25,
+  profit_margin_2_pct: 28,
+};
+
+function sanitizePct(val: any, fallback: number): number {
+  if (val === undefined || val === null || val === '') return fallback;
+  const num = Number(val);
+  return Number.isFinite(num) && num >= 0 ? Math.round(num * 100) / 100 : fallback;
+}
+
+/** Reads purchase marketing & margin percentage settings from SQLite app_settings. */
+export function getPurchasePricingConfig(dbInstance?: any): PurchasePricingConfig {
+  const db = dbInstance || getDb();
+  const row = db
+    .prepare('SELECT marketing_cost_pct, profit_margin_1_pct, profit_margin_2_pct FROM app_settings WHERE id = 1')
+    .get() as any;
+  if (!row) return { ...DEFAULT_PURCHASE_PRICING };
+  return {
+    marketing_cost_pct: sanitizePct(row.marketing_cost_pct, DEFAULT_PURCHASE_PRICING.marketing_cost_pct),
+    profit_margin_1_pct: sanitizePct(row.profit_margin_1_pct, DEFAULT_PURCHASE_PRICING.profit_margin_1_pct),
+    profit_margin_2_pct: sanitizePct(row.profit_margin_2_pct, DEFAULT_PURCHASE_PRICING.profit_margin_2_pct),
+  };
 }

@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import Button from '../components/ui/Button.js';
 import Icon from '../components/ui/Icon.js';
 import {
-  Badge, Card, CardHeader, EmptyState, Field, Modal, PageHeader, SegmentedControl, Skeleton, StatusBadge,
+  Badge, Card, CardHeader, CourierLogo, EmptyState, Field, Modal, PageHeader, SegmentedControl, Skeleton, StatusBadge,
   TableSkeleton, cx,
 } from '../components/ui/primitives.js';
 import type { BadgeTone } from '../components/ui/primitives.js';
@@ -282,7 +282,12 @@ export default function Accounts() {
                     <div className="font-medium">{o.customer_name}</div>
                     <div className="text-xs tabular-nums text-on-surface-variant">{o.customer_phone}</div>
                   </td>
-                  <td className="text-on-surface-variant">{o.provider}</td>
+                  <td className="text-on-surface-variant">
+                    <span className="inline-flex items-center gap-1.5">
+                      <CourierLogo provider={o.provider} size={15} />
+                      <span>{o.provider}</span>
+                    </span>
+                  </td>
                   <td><StatusBadge status={o.status} /></td>
                   <td className="num">{formatBDT(o.courier_fee)}</td>
                   <td className="num">{formatBDT(o.packaging_cost)}</td>

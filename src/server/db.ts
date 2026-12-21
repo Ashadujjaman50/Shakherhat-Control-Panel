@@ -9,9 +9,15 @@ const pool = mysql.createPool({
   user: process.env.DB_USERNAME,
   password: process.env.DB_PASSWORD,
   database: process.env.DB_DATABASE,
+  timezone: '+06:00',
   waitForConnections: true,
   connectionLimit: 10,
   queueLimit: 0,
+});
+
+// Stored MySQL TIMESTAMP values (e.g. orders.created_at) hold Bangladesh (+06:00) wall-clock times under UTC session
+pool.on('connection', (connection) => {
+  connection.query("SET time_zone = '+00:00'");
 });
 
 /**

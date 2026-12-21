@@ -31,7 +31,10 @@ const NAV_GROUPS: NavGroup[] = [
   {
     title: 'Inventory & Finance',
     items: [
-      { to: '/purchases', label: 'Purchases & Stock', short: 'Stock', icon: 'inventory_2', title: 'Purchases & Stock' },
+      { to: '/purchases', label: 'Purchases & Orders', short: 'Orders', icon: 'inventory_2', title: 'Purchases & Purchase Orders' },
+      { to: '/product-purchase', label: 'Create Purchase', short: 'Purchase', icon: 'add_box', title: 'Create Purchase Order' },
+      { to: '/product-history', label: 'Product History', short: 'History', icon: 'receipt_long', title: 'Product Purchase History' },
+      { to: '/suppliers', label: 'Suppliers', short: 'Suppliers', icon: 'store', title: 'Suppliers' },
       { to: '/accounts', label: 'Accounts & P&L', short: 'P&L', icon: 'account_balance_wallet', title: 'Accounts & P&L' },
     ],
   },

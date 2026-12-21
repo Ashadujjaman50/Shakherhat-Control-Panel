@@ -6,14 +6,15 @@ import autoTable from 'jspdf-autotable';
 import Button from '../components/ui/Button.js';
 import Icon from '../components/ui/Icon.js';
 import {
-  Badge, Card, EmptyState, InlineAlert, KeyValue, Modal, PageHeader, ProductThumb, SearchInput, SegmentedControl,
+  Badge, Card, CourierLogo, EmptyState, InlineAlert, KeyValue, Modal, PageHeader, ProductThumb, SearchInput, SegmentedControl,
   StatusBadge, TableSkeleton, Tabs, Skeleton, cx, prettyStatus,
 } from '../components/ui/primitives.js';
 import type { BadgeTone } from '../components/ui/primitives.js';
 import { useFeedback } from '../components/ui/feedback.js';
 import { MoneyField, QtyStepper } from '../components/ui/inputs.js';
-import { formatBDT, formatLocalDateTime, getLocalDateString, getOrderCourierInfo, parseShippingAddress } from '../utils/orderHelpers.js';
+import { formatBDT, formatLocalDateTime, getLocalDateString, getOrderCourierInfo, getOrderItemEditEligibility, parseShippingAddress } from '../utils/orderHelpers.js';
 import { downloadOrderInvoicePdf, printOrderDocument } from '../utils/orderPrint.js';
+import { SteadfastParcelTimeline, SteadfastRiskCheck } from '../components/SteadfastInsights.js';
 
 interface EditableOrderItem {
   id: string;
@@ -21,10 +22,170 @@ interface EditableOrderItem {
   product_id: number;
   name: string;
   variation: string;
+  original_variation?: string;
+  original_quantity?: number;
   price: number;
   quantity: number;
   thumbnail_url?: string | null;
   available_variations: string[];
+  available_variation_stocks: { variant: string; qty: number }[];
+}
+
+function VariationStockSelect({
+  value,
+  originalValue,
+  options,
+  disabled,
+  ariaLabel,
+  onChange,
+}: {
+  value: string;
+  originalValue?: string;
+  options: { variant: string; qty: number }[];
+  disabled?: boolean;
+  ariaLabel: string;
+  onChange: (nextVariant: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number; width: number }>({ top: 0, left: 0, width: 220 });
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => {
+      if (
+        menuRef.current &&
+        !menuRef.current.contains(e.target as Node) &&
+        btnRef.current &&
+        !btnRef.current.contains(e.target as Node)
+      ) {
+        setOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    const onScrollOrResize = () => setOpen(false);
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onScrollOrResize);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onScrollOrResize);
+    };
+  }, [open]);
+
+  const currentOpt = options.find((o) => o.variant === value);
+  const currentQty = currentOpt ? currentOpt.qty : 0;
+
+  const toggleOpen = () => {
+    if (disabled) return;
+    if (!open && btnRef.current) {
+      const rect = btnRef.current.getBoundingClientRect();
+      const menuW = Math.max(220, rect.width);
+      const maxLeft = Math.max(8, window.innerWidth - menuW - 12);
+      const fitsBelow = rect.bottom + 240 < window.innerHeight;
+      setPos({
+        top: fitsBelow ? rect.bottom + 4 : Math.max(8, rect.top - 220),
+        left: Math.min(rect.left, maxLeft),
+        width: menuW,
+      });
+    }
+    setOpen((prev) => !prev);
+  };
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        aria-label={ariaLabel}
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={toggleOpen}
+        className="ui-input ui-input-sm flex w-full min-w-[180px] max-w-[260px] items-center justify-between gap-2 text-left disabled:cursor-not-allowed disabled:opacity-60"
+      >
+        <span className="truncate text-on-surface">
+          {value}{' '}
+          <span className={cx('tabular-nums', currentQty <= 0 ? 'text-error' : 'text-on-surface-variant')}>
+            ({currentQty})
+          </span>
+        </span>
+        <Icon name="chevron_down" size={14} className="shrink-0 text-on-surface-muted" />
+      </button>
+
+      {open &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="listbox"
+            aria-label={ariaLabel}
+            style={{ top: pos.top, left: pos.left, minWidth: pos.width }}
+            className="custom-scrollbar fixed z-[230] max-h-60 max-w-[300px] overflow-y-auto rounded-xl border border-outline-variant bg-surface-raised p-1 shadow-xl"
+          >
+            {options.map((opt) => {
+              const isSelected = opt.variant === value;
+              const isOrderedOut = Boolean(originalValue && opt.variant === originalValue && opt.qty <= 0);
+              const isOutOfStock = opt.qty <= 0;
+              return (
+                <button
+                  key={opt.variant}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  disabled={isOutOfStock}
+                  onClick={() => {
+                    if (isOutOfStock) return;
+                    onChange(opt.variant);
+                    setOpen(false);
+                  }}
+                  className={cx(
+                    'flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors',
+                    isSelected && 'bg-primary/10 font-semibold text-primary',
+                    !isOutOfStock && !isSelected && 'text-on-surface hover:bg-surface-container',
+                    isOutOfStock && 'cursor-not-allowed opacity-45'
+                  )}
+                >
+                  <span className="truncate">
+                    {opt.variant}
+                    {isOrderedOut ? ' · Ordered' : ''}
+                  </span>
+                  <span
+                    className={cx(
+                      'shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums',
+                      isOutOfStock ? 'bg-error/10 text-error' : 'bg-surface-container text-on-surface-variant'
+                    )}
+                  >
+                    {opt.qty}
+                  </span>
+                </button>
+              );
+            })}
+          </div>,
+          document.body
+        )}
+    </>
+  );
+}
+
+function isSteadfastPartialReturnStatus(rawStatus: any): boolean {
+  const norm = String(rawStatus || '').trim().replace(/[\s_]+/g, ' ').toLowerCase();
+  return norm.startsWith('partial delivered return');
+}
+
+interface PartialReturnLineItem {
+  order_detail_id: number;
+  product_id: number;
+  product_name: string;
+  variation: string;
+  thumbnail_url?: string | null;
+  ordered_qty: number;
+  unit_price: number;
+  kept_qty: number;
+  tax: number;
+  coupon_discount: number;
 }
 
 export default function Orders() {
@@ -33,7 +194,7 @@ export default function Orders() {
   const [catalogProducts, setCatalogProducts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [previewOrder, setPreviewOrder] = useState<any | null>(null);
-  const [modalTab, setModalTab] = useState<'courier' | 'items' | 'expenses'>('courier');
+  const [modalMode, setModalMode] = useState<'courier' | 'edit_cost' | null>(null);
   const [selectedOrders, setSelectedOrders] = useState<Set<number>>(new Set());
   const [syncingPathao, setSyncingPathao] = useState(false);
   const [livePathaoData, setLivePathaoData] = useState<any | null>(null);
@@ -55,16 +216,27 @@ export default function Orders() {
   const [manualOrderStatus, setManualOrderStatus] = useState('pending');
   const [savingStatus, setSavingStatus] = useState(false);
   const [restoreStockOnSync, setRestoreStockOnSync] = useState(true);
+  const [partialReturnMode, setPartialReturnMode] = useState<'partial' | 'return_all'>('partial');
+  const [partialReturnItems, setPartialReturnItems] = useState<PartialReturnLineItem[]>([]);
+  const [partialDeliveryCharge, setPartialDeliveryCharge] = useState<string>('0');
+  const [partialMarkPaid, setPartialMarkPaid] = useState(false);
+  const [loadingPartialItems, setLoadingPartialItems] = useState(false);
+  const [partialAlreadyRestored, setPartialAlreadyRestored] = useState(false);
+  const [partialOrderTax, setPartialOrderTax] = useState<number>(0);
+  const [partialOrderDiscount, setPartialOrderDiscount] = useState<number>(0);
 
   // Order Items Editor UI State
   const [editableItems, setEditableItems] = useState<EditableOrderItem[]>([]);
   const [loadingItems, setLoadingItems] = useState(false);
   const [savingItems, setSavingItems] = useState(false);
   const [itemSearch, setItemSearch] = useState('');
+  const [orderShippingTotal, setOrderShippingTotal] = useState<number>(0);
+  const [orderTaxTotal, setOrderTaxTotal] = useState<number>(0);
+  const [orderDiscountTotal, setOrderDiscountTotal] = useState<number>(0);
 
   // Courier & Packaging Cost UI State
   const [courierFeeInput, setCourierFeeInput] = useState<string>('0');
-  const [packagingCostInput, setPackagingCostInput] = useState<string>('15');
+  const [packagingCostInput, setPackagingCostInput] = useState<string>('0');
   const [returnFeeInput, setReturnFeeInput] = useState<string>('0');
   const [otherCostInput, setOtherCostInput] = useState<string>('0');
   const [savingExpense, setSavingExpense] = useState(false);
@@ -111,17 +283,30 @@ export default function Orders() {
       .catch(() => {});
   }, []);
 
-  const openOrderModal = async (order: any, initialTab: 'courier' | 'items' | 'expenses' = 'courier') => {
+  const openOrderModal = async (order: any, mode: 'courier' | 'edit_cost' = 'courier') => {
     const courierInfo = getOrderCourierInfo(order);
     setPreviewOrder(order);
-    setModalTab(initialTab);
+    setModalMode(mode);
     setLivePathaoData(null);
     setLiveSteadfastData(null);
+    setPartialReturnItems([]);
+    setPartialReturnMode('partial');
+    setPartialDeliveryCharge('0');
+    setPartialMarkPaid(false);
+    setPartialAlreadyRestored(false);
     setRestoreStockOnSync(true);
     setSyncError(null);
+    setItemSearch('');
+    setOrderShippingTotal(0);
+    setOrderTaxTotal(0);
+    setOrderDiscountTotal(Number(order.coupon_discount) || 0);
     setSelectedCourierProvider(courierInfo.provider === 'Steadfast' ? 'steadfast' : 'pathao');
     setSteadfastConsignmentInput('');
     setManualOrderStatus(order.delivery_status || 'pending');
+    if (mode !== 'edit_cost') {
+      setLoadingItems(false);
+      return;
+    }
     setLoadingItems(true);
 
     try {
@@ -133,20 +318,43 @@ export default function Orders() {
       const expData = await expRes.json();
 
       if (itemsData.success && Array.isArray(itemsData.items)) {
+        const loadedShip = itemsData.items.reduce((s: number, it: any) => s + (Number(it.shipping_cost) || 0), 0);
+        const loadedTax = itemsData.items.reduce((s: number, it: any) => s + (Number(it.tax) || 0), 0);
+        const loadedItemDisc = itemsData.items.reduce((s: number, it: any) => s + (Number(it.coupon_discount) || 0), 0);
+        const orderDisc = Number(order.coupon_discount) || 0;
+        setOrderShippingTotal(loadedShip);
+        setOrderTaxTotal(loadedTax);
+        setOrderDiscountTotal(
+          orderDisc > 0 && loadedItemDisc > 0 ? Math.max(orderDisc, loadedItemDisc) : orderDisc + loadedItemDisc
+        );
         setEditableItems(
           itemsData.items.map((it: any) => {
             const qty = Math.max(1, Number(it.quantity) || 1);
             const totalLine = Number(it.price) || 0;
+            const availVars: string[] = it.available_variations || [it.variation || 'Standard'];
+            const varStocks: { variant: string; qty: number }[] =
+              Array.isArray(it.available_variation_stocks) && it.available_variation_stocks.length > 0
+                ? it.available_variation_stocks.map((v: any) => ({
+                    variant: String(v.variant || 'Standard'),
+                    qty: Number(v.qty) || 0,
+                  }))
+                : availVars.map((v: string) => ({
+                    variant: v,
+                    qty: Number(it.available_stock) || 0,
+                  }));
             return {
               id: `od-${it.id}`,
               order_detail_id: Number(it.id),
               product_id: Number(it.product_id),
               name: it.product_name || `Product #${it.product_id}`,
               variation: it.variation || 'Standard',
+              original_variation: it.variation || 'Standard',
+              original_quantity: qty,
               price: Number((totalLine / qty).toFixed(2)),
               quantity: qty,
               thumbnail_url: it.thumbnail_url || null,
-              available_variations: it.available_variations || [it.variation || 'Standard'],
+              available_variations: availVars,
+              available_variation_stocks: varStocks,
             };
           })
         );
@@ -154,7 +362,7 @@ export default function Orders() {
 
       if (expData.success && expData.expense) {
         setCourierFeeInput(String(expData.expense.delivery_fee ?? 0));
-        setPackagingCostInput(String(expData.expense.packaging_cost ?? 15));
+        setPackagingCostInput(String(expData.expense.packaging_cost ?? 0));
         setReturnFeeInput(String(expData.expense.return_fee ?? 0));
         setOtherCostInput(String(expData.expense.other_cost ?? 0));
       }
@@ -268,6 +476,66 @@ export default function Orders() {
   const isSteadfastCancelLive = Boolean(
     liveSteadfastData && liveSteadfastData.mapped?.delivery_status === 'cancelled'
   );
+  const isSteadfastPartialReturnLive = Boolean(
+    liveSteadfastData && isSteadfastPartialReturnStatus(liveSteadfastData.live_status)
+  );
+  const partialTotalKeptQty = partialReturnItems.reduce((sum, it) => sum + Math.max(0, Number(it.kept_qty) || 0), 0);
+  const partialResolvedIsPartial = isSteadfastPartialReturnLive && partialReturnMode === 'partial' && partialTotalKeptQty > 0;
+  const partialKeptSubtotal = partialReturnItems.reduce((sum, it) => sum + it.unit_price * it.kept_qty, 0);
+  const partialDeliveryChargeNum = Math.max(0, Number(partialDeliveryCharge) || 0);
+  const partialPreviewGrandTotal = Math.max(0, partialKeptSubtotal + partialDeliveryChargeNum + partialOrderTax - partialOrderDiscount);
+
+  const loadPartialReturnEditorData = async (order: any) => {
+    setLoadingPartialItems(true);
+    try {
+      const [itemsRes, expRes] = await Promise.all([
+        fetch(`/api/orders/${order.id}/items`),
+        fetch(`/api/orders/${order.id}/expenses`),
+      ]);
+      const itemsData = await itemsRes.json();
+      const expData = await expRes.json();
+
+      if (itemsData.success && Array.isArray(itemsData.items)) {
+        const mapped: PartialReturnLineItem[] = itemsData.items.map((it: any) => {
+          const qty = Math.max(1, Number(it.quantity) || 1);
+          const totalLine = Number(it.price) || 0;
+          return {
+            order_detail_id: Number(it.id),
+            product_id: Number(it.product_id),
+            product_name: it.product_name || `Product #${it.product_id}`,
+            variation: it.variation || 'Standard',
+            thumbnail_url: it.thumbnail_url || null,
+            ordered_qty: qty,
+            unit_price: Number((totalLine / qty).toFixed(2)),
+            kept_qty: 0,
+            tax: Number(it.tax) || 0,
+            coupon_discount: Number(it.coupon_discount) || 0,
+          };
+        });
+        setPartialReturnItems(mapped);
+        const shipSum = itemsData.items.reduce((s: number, it: any) => s + (Number(it.shipping_cost) || 0), 0);
+        const taxSum = itemsData.items.reduce((s: number, it: any) => s + (Number(it.tax) || 0), 0);
+        const itemDiscSum = itemsData.items.reduce((s: number, it: any) => s + (Number(it.coupon_discount) || 0), 0);
+        const orderDisc = Number(order.coupon_discount) || 0;
+        setPartialOrderTax(taxSum);
+        setPartialOrderDiscount(orderDisc > 0 && itemDiscSum > 0 ? Math.max(orderDisc, itemDiscSum) : orderDisc + itemDiscSum);
+        const defaultDelivery = shipSum > 0 ? shipSum : Number(expData?.expense?.delivery_fee ?? 0);
+        setPartialDeliveryCharge(String(defaultDelivery));
+        setPartialAlreadyRestored(Boolean(itemsData.already_stock_restored));
+        const hasMultipleUnits = mapped.length > 1 || mapped.some((m) => m.ordered_qty > 1);
+        setPartialReturnMode(hasMultipleUnits ? 'partial' : 'return_all');
+      } else {
+        setPartialReturnItems([]);
+        setPartialReturnMode('return_all');
+        setPartialDeliveryCharge(String(Number(expData?.order_shipping_cost ?? expData?.expense?.delivery_fee ?? 0)));
+      }
+      setPartialMarkPaid(true);
+    } catch (e) {
+      console.error('Failed loading partial return editor data:', e);
+    } finally {
+      setLoadingPartialItems(false);
+    }
+  };
 
   const handleUpdatePathao = async () => {
     if (!previewOrder || !livePathaoData) return;
@@ -296,6 +564,7 @@ export default function Orders() {
 
       setOrders(prev => prev.map(o => (String(o.id) === String(previewOrder.id) || String(o.code) === String(previewOrder.code)) ? updatedOrder : o));
       setPreviewOrder(updatedOrder);
+      if (data.delivery_status) setManualOrderStatus(data.delivery_status);
       setLivePathaoData(null);
       if (data.stock_restored) {
         showToast(`Order #${previewOrder.code || previewOrder.id} updated & stock restored!`);
@@ -321,6 +590,14 @@ export default function Orders() {
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Steadfast sync failed');
+        if (data.requires_partial_resolution) {
+          await openOrderModal(order, 'courier');
+          setSelectedCourierProvider('steadfast');
+          setLiveSteadfastData(data);
+          setRestoreStockOnSync(true);
+          await loadPartialReturnEditorData(order);
+          return;
+        }
         setOrders(prev => prev.map(o => (o.id === order.id ? data.order : o)));
         showToast(`Order #${order.code} synced with Steadfast (${data.order?.steadfast_status})!`);
       } catch (e: any) {
@@ -355,6 +632,7 @@ export default function Orders() {
       setOrders(prev => prev.map(o => (String(o.id) === String(order.id) || String(o.code) === String(order.code)) ? updatedOrder : o));
       if (previewOrder?.id === order.id || previewOrder?.code === order.code) {
         setPreviewOrder(updatedOrder);
+        if (updateData.delivery_status) setManualOrderStatus(updateData.delivery_status);
       }
       showToast(`Order #${order.code || order.id} synced with Pathao!`);
       refreshOrders();
@@ -473,6 +751,9 @@ export default function Orders() {
       if (!res.ok) throw new Error(data.error || 'Steadfast sync failed');
       setLiveSteadfastData(data);
       setRestoreStockOnSync(true);
+      if (isSteadfastPartialReturnStatus(data.live_status)) {
+        await loadPartialReturnEditorData(previewOrder);
+      }
     } catch (e: any) {
       setSyncError(e.message);
     } finally {
@@ -482,23 +763,48 @@ export default function Orders() {
 
   const handleUpdateSteadfast = async () => {
     if (!previewOrder || !liveSteadfastData) return;
+    if (isSteadfastPartialReturnLive && partialReturnMode === 'partial' && partialTotalKeptQty === 0) {
+      const msg = 'Please check at least one kept product, or switch to "Return All (Delivery Fee)".';
+      setSyncError(msg);
+      toast(msg, 'error', 'Select kept product');
+      return;
+    }
     setUpdatingSteadfast(true);
     setSyncError(null);
     try {
+      const payload: Record<string, any> = {
+        steadfast_data: liveSteadfastData,
+        restore_stock: isSteadfastPartialReturnLive || isSteadfastCancelLive ? restoreStockOnSync : false,
+      };
+      if (isSteadfastPartialReturnLive) {
+        payload.partial_resolution = {
+          mode: partialResolvedIsPartial ? 'partial' : 'return_all',
+          delivery_charge: partialDeliveryChargeNum,
+          mark_paid: partialResolvedIsPartial ? partialMarkPaid : false,
+          items: partialReturnItems.map((it) => ({
+            order_detail_id: it.order_detail_id,
+            product_id: it.product_id,
+            kept_qty: partialReturnMode === 'partial' ? it.kept_qty : 0,
+          })),
+        };
+      }
       const res = await fetch(`/api/orders/${previewOrder.id}/steadfast-status`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          steadfast_data: liveSteadfastData,
-          restore_stock: isSteadfastCancelLive ? restoreStockOnSync : false,
-        })
+        body: JSON.stringify(payload)
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to update Steadfast status');
       setPreviewOrder(data.order);
       setOrders(prev => prev.map(o => (o.id === previewOrder.id ? data.order : o)));
+      if (data.order?.delivery_status) setManualOrderStatus(data.order.delivery_status);
       setLiveSteadfastData(null);
-      if (data.stock_restored) {
+      setPartialReturnItems([]);
+      if (data.partial_resolution_mode === 'partial') {
+        showToast(
+          `Order #${previewOrder.code} updated to Partial Delivered (${formatBDT(data.order?.grand_total)})${data.stock_restored ? ' & returned items restored to stock' : ''}!`
+        );
+      } else if (data.stock_restored) {
         showToast(`Order #${previewOrder.code} updated to ${data.order?.steadfast_status} & stock restored!`);
       } else {
         showToast(`Order #${previewOrder.code} Steadfast status updated to ${data.order?.steadfast_status}!`);
@@ -533,13 +839,14 @@ export default function Orders() {
   };
 
   const handleSaveEditedItems = async () => {
-    if (!previewOrder || editableItems.length === 0) return;
+    if (!previewOrder || editableItems.length === 0 || !canEditItems) return;
     setSavingItems(true);
     try {
       const res = await fetch(`/api/orders/${previewOrder.id}/items`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          shipping_total: orderShippingTotal,
           items: editableItems.map(i => ({
             order_detail_id: i.order_detail_id,
             product_id: i.product_id,
@@ -554,6 +861,45 @@ export default function Orders() {
       setPreviewOrder(data.order);
       setOrders(prev => prev.map(o => (o.id === previewOrder.id ? data.order : o)));
       showToast(`Order #${previewOrder.code} items updated & stock adjusted! New Total: ${formatBDT(data.grand_total)}`);
+      fetch(`/api/orders/${data.order.id}/items`)
+        .then(r => r.json())
+        .then(itemsData => {
+          if (itemsData.success && Array.isArray(itemsData.items)) {
+            setEditableItems(
+              itemsData.items.map((it: any) => {
+                const qty = Math.max(1, Number(it.quantity) || 1);
+                const totalLine = Number(it.price) || 0;
+                const availVars: string[] = it.available_variations || [it.variation || 'Standard'];
+                const varStocks: { variant: string; qty: number }[] =
+                  Array.isArray(it.available_variation_stocks) && it.available_variation_stocks.length > 0
+                    ? it.available_variation_stocks.map((v: any) => ({
+                        variant: String(v.variant || 'Standard'),
+                        qty: Number(v.qty) || 0,
+                      }))
+                    : availVars.map((v: string) => ({ variant: v, qty: Number(it.available_stock) || 0 }));
+                return {
+                  id: `od-${it.id}`,
+                  order_detail_id: Number(it.id),
+                  product_id: Number(it.product_id),
+                  name: it.product_name || `Product #${it.product_id}`,
+                  variation: it.variation || 'Standard',
+                  original_variation: it.variation || 'Standard',
+                  original_quantity: qty,
+                  price: Number((totalLine / qty).toFixed(2)),
+                  quantity: qty,
+                  thumbnail_url: it.thumbnail_url || null,
+                  available_variations: availVars,
+                  available_variation_stocks: varStocks,
+                };
+              })
+            );
+          }
+        })
+        .catch(() => {});
+      fetch('/api/pos/products')
+        .then(r => r.json())
+        .then(d => { if (d.products) setCatalogProducts(d.products); })
+        .catch(() => {});
     } catch (e: any) {
       showToast(`Error: ${e.message}`);
     } finally {
@@ -588,42 +934,78 @@ export default function Orders() {
 
   const handleClosePreview = () => {
     setPreviewOrder(null);
+    setModalMode(null);
     setLivePathaoData(null);
     setLiveSteadfastData(null);
+    setPartialReturnItems([]);
+    setPartialReturnMode('partial');
+    setPartialDeliveryCharge('0');
+    setPartialMarkPaid(false);
+    setPartialAlreadyRestored(false);
     setRestoreStockOnSync(true);
     setSyncError(null);
   };
 
+  const editEligibility = getOrderItemEditEligibility(previewOrder);
+  const canEditItems = editEligibility.allowed;
+
   const handleAddItemToOrder = (product: any) => {
-    const vars = Array.isArray(product.variations)
-      ? product.variations.map((v: any) => v.variant || v)
-      : ['Standard'];
+    if (!canEditItems) return;
+    const varStocks: { variant: string; qty: number }[] = Array.isArray(product.variations) && product.variations.length > 0
+      ? product.variations.map((v: any) => ({
+          variant: String(typeof v === 'string' ? v : v.variant || 'Standard'),
+          qty: typeof v === 'string' ? (Number(product.current_stock) || 0) : (Number(v.qty) || 0),
+        }))
+      : [{ variant: 'Standard', qty: Number(product.current_stock) || 0 }];
+    const firstInStock = varStocks.find((v) => v.qty > 0);
+    if (!firstInStock) {
+      showToast(`${product.name} is out of stock (0 available).`);
+      return;
+    }
     setEditableItems((prev) => [
       ...prev,
       {
         id: `new-${Date.now()}-${product.id}`,
         product_id: product.id,
         name: product.name,
-        variation: vars[0] || 'Standard',
+        variation: firstInStock.variant,
         price: Number(product.unit_price) || 0,
         quantity: 1,
         thumbnail_url: product.thumbnail_url || null,
-        available_variations: vars,
+        available_variations: varStocks.map((v) => v.variant),
+        available_variation_stocks: varStocks,
       },
     ]);
   };
 
+  const getItemMaxQty = (item: EditableOrderItem) => {
+    const matched = item.available_variation_stocks.find((s) => s.variant === item.variation);
+    const varStock = matched ? matched.qty : 0;
+    const isOrig = Boolean(item.original_variation && item.variation === item.original_variation);
+    return isOrig ? (item.original_quantity || 1) + varStock : Math.max(1, varStock);
+  };
+
   const handleItemQtyChange = (id: string, delta: number) => {
+    if (!canEditItems) return;
     setEditableItems((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, quantity: Math.max(1, item.quantity + delta) } : item))
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        const maxQty = getItemMaxQty(item);
+        return { ...item, quantity: Math.min(maxQty, Math.max(1, item.quantity + delta)) };
+      })
     );
   };
 
   const handleRemoveItem = (id: string) => {
+    if (!canEditItems) return;
     setEditableItems((prev) => prev.filter((item) => item.id !== id));
   };
 
   const editedSubtotal = editableItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  const liveOrderGrandTotal =
+    !loadingItems && editableItems.length > 0
+      ? Math.max(0, editedSubtotal + orderShippingTotal + orderTaxTotal - orderDiscountTotal)
+      : Number(previewOrder?.grand_total) || 0;
   const totalOrderExpenses =
     (Number(courierFeeInput) || 0) +
     (Number(packagingCostInput) || 0) +
@@ -920,7 +1302,8 @@ export default function Orders() {
     <div className="flex items-center justify-end gap-0.5">
       <Button variant="ghost" size="sm" iconOnly title="Order details" iconLeft="picture_as_pdf" onClick={() => navigate(`/orders/${order.id}`)} />
       <Button variant="ghost" size="sm" iconOnly title="Manage order & courier" iconLeft="visibility" onClick={() => openOrderModal(order, 'courier')} />
-      <Button variant="ghost" size="sm" iconOnly title="Edit items" iconLeft="edit_note" onClick={() => openOrderModal(order, 'items')} />
+      <Button variant="ghost" size="sm" iconOnly title="Edit items & cost/margin" iconLeft="edit_note" onClick={() => openOrderModal(order, 'edit_cost')} />
+      <Button variant="ghost" size="sm" iconOnly title="Exchange order" iconLeft="exchange" onClick={() => navigate(`/orders/${order.id}/exchange`)} />
       <Button variant="ghost" size="sm" iconOnly title="Sync courier status" iconLeft="sync" onClick={() => handleRowSync(order)} />
       <Button
         variant="ghost"
@@ -1003,15 +1386,27 @@ export default function Orders() {
             <select id="f-cstatus" className="ui-input" value={courierStatusFilter} onChange={(e) => setCourierStatusFilter(e.target.value)}>
               <option>All Courier Statuses</option>
               <option>Pending</option>
+              <option>Picked</option>
               <option>In Review</option>
               <option>Delivered (Pending Approval)</option>
               <option>At Sorting</option>
               <option>Assigned for Delivery</option>
               <option>At Delivery Hub</option>
+              <option>On the Way To Delivery Hub</option>
               <option>In Transit</option>
               <option>On Hold</option>
               <option>Delivered</option>
               <option>Partial Delivery</option>
+              <option>Partial Delivered</option>
+              <option>Partial Delivered (Pending Approval)</option>
+              <option>Partial Delivered (Return Processing)</option>
+              <option>Partial Delivered (Rider Returning)</option>
+              <option>Partial Delivered (Return Received)</option>
+              <option>Cancelled (Pending Approval)</option>
+              <option>Cancelled (Return Processing)</option>
+              <option>Cancelled (Rider Returning)</option>
+              <option>Cancelled (Return Received)</option>
+              <option>Exceptional</option>
               <option>Return Requested</option>
               <option>Return</option>
               <option>Paid Return</option>
@@ -1083,8 +1478,9 @@ export default function Orders() {
                           {renderOrderChannelBadges(order)}
                         </div>
                         {courier.consignmentId && (
-                          <div className="mt-0.5 text-xs text-on-surface-variant">
-                            {courier.provider} · <span className="ui-kbd-id">{courier.consignmentId}</span>
+                          <div className="mt-0.5 flex items-center gap-1.5 text-xs text-on-surface-variant">
+                            <CourierLogo provider={courier.provider} size={13} />
+                            <span>{courier.provider} · <span className="ui-kbd-id">{courier.consignmentId}</span></span>
                           </div>
                         )}
                       </td>
@@ -1098,7 +1494,12 @@ export default function Orders() {
                       </td>
                       <td>
                         <div className="flex flex-col items-start gap-1">
-                          <Badge tone={providerTone(courier.provider)}>{courier.provider}</Badge>
+                          <Badge tone={providerTone(courier.provider)}>
+                            <span className="inline-flex items-center gap-1.5">
+                              <CourierLogo provider={courier.provider} size={14} />
+                              <span>{courier.provider}</span>
+                            </span>
+                          </Badge>
                           <span className="text-xs text-on-surface-variant">{courier.status}</span>
                         </div>
                       </td>
@@ -1145,7 +1546,12 @@ export default function Orders() {
                         <p className="text-xs tabular-nums text-on-surface-variant">{phone}</p>
                         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                           <StatusBadge status={order.delivery_status} />
-                          <Badge tone={providerTone(courier.provider)}>{courier.provider}</Badge>
+                          <Badge tone={providerTone(courier.provider)}>
+                            <span className="inline-flex items-center gap-1.5">
+                              <CourierLogo provider={courier.provider} size={14} />
+                              <span>{courier.provider}</span>
+                            </span>
+                          </Badge>
                           <StatusBadge status={order.payment_status || 'N/A'} />
                         </div>
                       </div>
@@ -1221,11 +1627,11 @@ export default function Orders() {
         </div>
       </Card>
 
-      {/* ---------- Order management dialog ---------- */}
+      {/* ---------- Courier & status dialog ---------- */}
       <Modal
-        open={!!previewOrder}
+        open={!!previewOrder && modalMode === 'courier'}
         onClose={handleClosePreview}
-        size="xl"
+        size={isSteadfastPartialReturnLive ? '2xl' : 'xl'}
         title={
           <span className="flex flex-wrap items-center gap-2">
             Order <span className="ui-kbd-id text-[15px] text-primary">{previewOrder?.code}</span>
@@ -1244,31 +1650,36 @@ export default function Orders() {
         headerExtra={
           <div className="border-b border-outline-variant px-3 sm:px-4">
             <Tabs
-              value={modalTab}
-              onChange={setModalTab}
-              tabs={[
-                { key: 'courier', label: 'Courier & status', icon: 'local_shipping' },
-                { key: 'items', label: 'Edit items', icon: 'edit_note', count: editableItems.length },
-                { key: 'expenses', label: 'Cost & margin', icon: 'receipt_long' },
-              ] as const}
+              value="courier"
+              onChange={() => {}}
+              tabs={[{ key: 'courier', label: 'Courier & status', icon: 'local_shipping' }] as const}
             />
           </div>
         }
-        bodyClassName="pt-5"
+        bodyClassName="pt-4"
         footer={
           previewOrder && (
             <>
               <Button variant="outline" onClick={handleClosePreview}>Close</Button>
-              {modalTab === 'courier' &&
-                previewOrder.delivery_status === 'pending' &&
+              {previewOrder.delivery_status === 'pending' &&
                 ((selectedCourierProvider === 'pathao' && !previewOrder.pathao_consignment_id) ||
                   (selectedCourierProvider === 'steadfast' && !previewOrder.steadfast_consignment_id)) && (
-                  <Button variant="accent" iconLeft="local_shipping" onClick={handleSendToCourier} isLoading={sendingToCourier} loadingText="Sending…">
-                    Send to {selectedCourierProvider === 'steadfast' ? 'Steadfast' : 'Pathao'}
+                  <Button
+                    variant="primary"
+                    onClick={handleSendToCourier}
+                    isLoading={sendingToCourier}
+                    loadingText="Sending…"
+                    className={
+                      selectedCourierProvider === 'steadfast'
+                        ? '!border-[#00a862] !bg-[#00a862] !text-white hover:!border-[#009154] hover:!bg-[#009154]'
+                        : '!border-[#e83330] !bg-[#e83330] !text-white hover:!border-[#cf2825] hover:!bg-[#cf2825]'
+                    }
+                  >
+                    <CourierLogo provider={selectedCourierProvider} size={16} />
+                    <span>Send to {selectedCourierProvider === 'steadfast' ? 'Steadfast' : 'Pathao'}</span>
                   </Button>
                 )}
-              {modalTab === 'courier' &&
-                selectedCourierProvider === 'pathao' &&
+              {selectedCourierProvider === 'pathao' &&
                 (livePathaoData ? (
                   <Button variant="primary" iconLeft="check" onClick={handleUpdatePathao} isLoading={updatingPathao} loadingText="Updating…">
                     Update Pathao status
@@ -1280,8 +1691,7 @@ export default function Orders() {
                     </Button>
                   )
                 ))}
-              {modalTab === 'courier' &&
-                selectedCourierProvider === 'steadfast' &&
+              {selectedCourierProvider === 'steadfast' &&
                 (liveSteadfastData ? (
                   <Button variant="primary" iconLeft="check" onClick={handleUpdateSteadfast} isLoading={updatingSteadfast} loadingText="Updating…">
                     Update Steadfast status
@@ -1293,21 +1703,11 @@ export default function Orders() {
                     </Button>
                   )
                 ))}
-              {modalTab === 'items' && (
-                <Button variant="primary" iconLeft="save" isLoading={savingItems} loadingText="Saving…" onClick={handleSaveEditedItems} disabled={editableItems.length === 0}>
-                  Save items & stock
-                </Button>
-              )}
-              {modalTab === 'expenses' && (
-                <Button variant="primary" iconLeft="save" isLoading={savingExpense} loadingText="Saving…" onClick={handleSaveOrderExpenses}>
-                  Save costs
-                </Button>
-              )}
             </>
           )
         }
       >
-        {previewOrder && modalTab === 'courier' && (
+        {previewOrder && (
           <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
             <div className="space-y-5">
               <section>
@@ -1322,6 +1722,7 @@ export default function Orders() {
                     <Icon name="location" size={14} className="mt-0.5" />
                     <span className="min-w-0 break-words">{previewInfo?.address}</span>
                   </p>
+                  <SteadfastRiskCheck phone={previewInfo?.phone} compact />
                 </div>
               </section>
 
@@ -1365,7 +1766,26 @@ export default function Orders() {
                   size="xs"
                   value={selectedCourierProvider}
                   onChange={setSelectedCourierProvider}
-                  options={[{ key: 'pathao', label: 'Pathao' }, { key: 'steadfast', label: 'Steadfast' }] as const}
+                  options={[
+                    {
+                      key: 'pathao',
+                      label: (
+                        <span className="inline-flex items-center gap-1.5">
+                          <CourierLogo provider="pathao" size={14} />
+                          <span>Pathao</span>
+                        </span>
+                      ),
+                    },
+                    {
+                      key: 'steadfast',
+                      label: (
+                        <span className="inline-flex items-center gap-1.5">
+                          <CourierLogo provider="steadfast" size={14} />
+                          <span>Steadfast</span>
+                        </span>
+                      ),
+                    },
+                  ] as const}
                 />
               </div>
 
@@ -1452,14 +1872,21 @@ export default function Orders() {
                   )}
 
                   {(previewOrder.steadfast_consignment_id || previewOrder.steadfast_tracking_code || previewOrder.steadfast_status) && (
-                    <div className="divide-y divide-outline-variant rounded-xl border border-outline-variant px-4">
-                      {previewOrder.steadfast_consignment_id && (
-                        <KeyValue label="Consignment ID"><span className="ui-kbd-id text-primary">{previewOrder.steadfast_consignment_id}</span></KeyValue>
-                      )}
-                      <KeyValue label="Steadfast status"><StatusBadge status={previewOrder.steadfast_status || 'Not synced'} /></KeyValue>
-                      {previewOrder.steadfast_tracking_code && (
-                        <KeyValue label="Tracking code"><span className="ui-kbd-id text-primary">{previewOrder.steadfast_tracking_code}</span></KeyValue>
-                      )}
+                    <div className="space-y-2.5">
+                      <div className="divide-y divide-outline-variant rounded-xl border border-outline-variant px-4">
+                        {previewOrder.steadfast_consignment_id && (
+                          <KeyValue label="Consignment ID"><span className="ui-kbd-id text-primary">{previewOrder.steadfast_consignment_id}</span></KeyValue>
+                        )}
+                        <KeyValue label="Steadfast status"><StatusBadge status={previewOrder.steadfast_status || 'Not synced'} /></KeyValue>
+                        {previewOrder.steadfast_tracking_code && (
+                          <KeyValue label="Tracking code"><span className="ui-kbd-id text-primary">{previewOrder.steadfast_tracking_code}</span></KeyValue>
+                        )}
+                      </div>
+                      <SteadfastParcelTimeline
+                        orderId={previewOrder.id}
+                        invoice={previewOrder.code}
+                        trackingCode={previewOrder.steadfast_tracking_code}
+                      />
                     </div>
                   )}
 
@@ -1473,15 +1900,214 @@ export default function Orders() {
                         </p>
                         <div className="divide-y divide-success/15">
                           <KeyValue label="Live status"><StatusBadge status={liveSteadfastData.live_status} /></KeyValue>
-                          <KeyValue label="Order status"><StatusBadge status={liveSteadfastData.mapped?.delivery_status} /></KeyValue>
+                          <KeyValue label="Order status">
+                            <StatusBadge
+                              status={
+                                isSteadfastPartialReturnLive
+                                  ? partialResolvedIsPartial
+                                    ? 'delivered'
+                                    : 'cancelled'
+                                  : liveSteadfastData.mapped?.delivery_status
+                              }
+                            />
+                          </KeyValue>
                           <KeyValue label="Payment">
-                            {liveSteadfastData.mapped?.payment_status === 'paid'
-                              ? 'Paid'
-                              : `No change (${prettyStatus(previewOrder.payment_status)})`}
+                            {isSteadfastPartialReturnLive
+                              ? partialResolvedIsPartial && partialMarkPaid
+                                ? 'Paid'
+                                : `No change (${prettyStatus(previewOrder.payment_status)})`
+                              : liveSteadfastData.mapped?.payment_status === 'paid'
+                                ? 'Paid'
+                                : `No change (${prettyStatus(previewOrder.payment_status)})`}
                           </KeyValue>
                         </div>
                       </div>
-                      {isSteadfastCancelLive && restoreStockSyncCheckbox}
+
+                      {isSteadfastPartialReturnLive && (
+                        <div className="space-y-3 rounded-xl border border-outline-variant bg-surface p-3.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <h4 className="text-xs font-semibold text-on-surface">Partial delivery & return setup</h4>
+                              <p className="text-[11px] text-on-surface-variant">
+                                Select kept products or choose Return All with delivery charge only.
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-surface-container p-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSyncError(null);
+                                setPartialReturnMode('partial');
+                                if (partialReturnItems.length === 1 && partialReturnItems[0].kept_qty === 0) {
+                                  setPartialReturnItems((prev) => prev.map((x) => ({ ...x, kept_qty: x.ordered_qty })));
+                                }
+                              }}
+                              className={cx(
+                                'rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
+                                partialReturnMode === 'partial'
+                                  ? 'bg-surface text-on-surface shadow-xs'
+                                  : 'text-on-surface-variant hover:text-on-surface'
+                              )}
+                            >
+                              Some Kept (Partial)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSyncError(null);
+                                setPartialReturnMode('return_all');
+                              }}
+                              className={cx(
+                                'rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
+                                partialReturnMode === 'return_all'
+                                  ? 'bg-surface text-on-surface shadow-xs'
+                                  : 'text-on-surface-variant hover:text-on-surface'
+                              )}
+                            >
+                              Return All (Delivery Fee)
+                            </button>
+                          </div>
+
+                          {loadingPartialItems ? (
+                            <div className="space-y-2 py-2">
+                              <Skeleton className="h-10 w-full" />
+                              <Skeleton className="h-10 w-full" />
+                            </div>
+                          ) : partialReturnMode === 'partial' ? (
+                            <div className="space-y-2">
+                              {partialReturnItems.map((it) => {
+                                const isKept = it.kept_qty > 0;
+                                const retQty = Math.max(0, it.ordered_qty - it.kept_qty);
+                                return (
+                                  <div
+                                    key={it.order_detail_id}
+                                    className={cx(
+                                      'flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5 transition-colors',
+                                      isKept ? 'border-success/40 bg-success/[0.04]' : 'border-outline-variant bg-surface-container-low/50'
+                                    )}
+                                  >
+                                    <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
+                                      <input
+                                        type="checkbox"
+                                        checked={isKept}
+                                        onChange={() => {
+                                          setSyncError(null);
+                                          setPartialReturnItems((prev) =>
+                                            prev.map((x) =>
+                                              x.order_detail_id === it.order_detail_id
+                                                ? { ...x, kept_qty: x.kept_qty > 0 ? 0 : it.ordered_qty }
+                                                : x
+                                            )
+                                          );
+                                        }}
+                                        className="h-4 w-4 rounded border-outline-variant text-primary focus:ring-primary"
+                                      />
+                                      <ProductThumb src={it.thumbnail_url} alt={it.product_name} size="xs" />
+                                      <div className="min-w-0">
+                                        <p className="truncate text-xs font-medium text-on-surface">{it.product_name}</p>
+                                        <p className="text-[11px] text-on-surface-variant">
+                                          {it.variation} · {formatBDT(it.unit_price)} × {it.ordered_qty}
+                                          {retQty > 0 && (
+                                            <span className="ml-1.5 font-medium text-error">
+                                              (Return {retQty} → stock)
+                                            </span>
+                                          )}
+                                        </p>
+                                      </div>
+                                    </label>
+                                    <div className="flex items-center gap-1.5">
+                                      {it.ordered_qty > 1 && (
+                                        <QtyStepper
+                                          value={it.kept_qty}
+                                          label={`Kept qty for ${it.product_name}`}
+                                          max={it.ordered_qty}
+                                          onDec={() => {
+                                            setSyncError(null);
+                                            setPartialReturnItems((prev) =>
+                                              prev.map((x) =>
+                                                x.order_detail_id === it.order_detail_id
+                                                  ? { ...x, kept_qty: Math.max(0, x.kept_qty - 1) }
+                                                  : x
+                                              )
+                                            );
+                                          }}
+                                          onInc={() => {
+                                            setSyncError(null);
+                                            setPartialReturnItems((prev) =>
+                                              prev.map((x) =>
+                                                x.order_detail_id === it.order_detail_id
+                                                  ? { ...x, kept_qty: Math.min(it.ordered_qty, x.kept_qty + 1) }
+                                                  : x
+                                              )
+                                            );
+                                          }}
+                                        />
+                                      )}
+                                      <Badge tone={isKept ? 'success' : 'error'}>
+                                        {isKept ? `Kept (${it.kept_qty})` : 'Returned'}
+                                      </Badge>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+
+                              {partialTotalKeptQty === 0 && (
+                                <p className="text-[11px] font-medium text-warning">
+                                  Check at least one product above to mark it Kept, or switch to &quot;Return All (Delivery Fee)&quot;.
+                                </p>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="rounded-lg border border-outline-variant bg-surface-container-low p-2.5 text-[11px] leading-relaxed text-on-surface-variant">
+                              All <span className="font-semibold text-on-surface">{partialReturnItems.length}</span> product line(s) remain untouched in the MySQL Order table for records. Only order status becomes <span className="font-semibold text-error">Cancelled</span> and returned quantities go back to stock.
+                            </div>
+                          )}
+
+                          <div className="grid grid-cols-1 gap-2.5 border-t border-outline-variant pt-2.5 sm:grid-cols-2 sm:items-end">
+                            <MoneyField
+                              id="partial-delivery-charge"
+                              label="Delivery charge"
+                              value={partialDeliveryCharge}
+                              min="0"
+                              onChange={setPartialDeliveryCharge}
+                            />
+                            {partialResolvedIsPartial && (
+                              <label className="flex h-10 cursor-pointer items-center gap-2 rounded-lg border border-outline-variant px-3 text-xs font-medium text-on-surface">
+                                <input
+                                  type="checkbox"
+                                  checked={partialMarkPaid}
+                                  onChange={(e) => setPartialMarkPaid(e.target.checked)}
+                                  className="rounded border-outline-variant text-primary focus:ring-primary"
+                                />
+                                <span>Mark payment as Paid</span>
+                              </label>
+                            )}
+                          </div>
+
+                          <div className="flex items-center justify-between rounded-lg bg-primary-soft/60 px-3 py-2 text-xs">
+                            <span className="text-on-surface-variant">
+                              {partialResolvedIsPartial
+                                ? `Kept: ${partialTotalKeptQty} pcs · MySQL Order keeps delivered items only`
+                                : 'Order products unchanged · Delivery charge saved to order expenses'}
+                            </span>
+                            {partialResolvedIsPartial && (
+                              <span className="font-bold tabular-nums text-on-surface">
+                                New Total: {formatBDT(partialPreviewGrandTotal)}
+                              </span>
+                            )}
+                          </div>
+
+                          {partialAlreadyRestored && (
+                            <p className="text-[11px] text-on-surface-muted">
+                              Note: Stock restoration was already logged previously for this order, so duplicate stock won&apos;t be added.
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {(isSteadfastCancelLive || isSteadfastPartialReturnLive) && !partialAlreadyRestored && restoreStockSyncCheckbox}
                     </>
                   )}
                 </div>
@@ -1489,127 +2115,259 @@ export default function Orders() {
             </section>
           </div>
         )}
+      </Modal>
 
-        {previewOrder && modalTab === 'items' && (
-          <div className="space-y-4">
-            <div className="rounded-xl border border-outline-variant p-4">
-              <span className="ui-label">Add a product to this order</span>
-              <SearchInput value={itemSearch} onChange={setItemSearch} placeholder="Search product name or SKU…" size="sm" />
-              <div className="custom-scrollbar mt-3 flex max-h-28 flex-wrap gap-2 overflow-y-auto">
-                {catalogProducts
-                  .filter((p) => !itemSearch || p.name.toLowerCase().includes(itemSearch.toLowerCase()) || String(p.sku).toLowerCase().includes(itemSearch.toLowerCase()))
-                  .slice(0, 10)
-                  .map((prod) => (
-                    <button
-                      key={prod.id}
-                      type="button"
-                      onClick={() => handleAddItemToOrder(prod)}
-                      className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-outline-variant bg-surface py-1 pl-1.5 pr-3 text-xs font-medium text-on-surface transition-colors hover:border-primary/40 hover:bg-primary-soft"
-                    >
-                      <ProductThumb src={prod.thumbnail_url} alt="" size="xs" className="rounded-full" />
-                      <Icon name="add" size={13} className="text-primary" />
-                      <span className="truncate">{prod.name}</span>
-                      <span className="tabular-nums text-on-surface-variant">{formatBDT(prod.unit_price)}</span>
-                    </button>
-                  ))}
-              </div>
-            </div>
-
-            <div className="custom-scrollbar overflow-x-auto rounded-xl border border-outline-variant">
-              <table className="ui-table min-w-[620px]">
-                <thead>
-                  <tr>
-                    <th>Product</th>
-                    <th>Variation</th>
-                    <th className="num">Unit price</th>
-                    <th>Quantity</th>
-                    <th className="num">Subtotal</th>
-                    <th className="text-right"><span className="sr-only">Remove</span></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {loadingItems ? (
-                    <TableSkeleton rows={3} cols={6} />
-                  ) : editableItems.length === 0 ? (
-                    <tr>
-                      <td colSpan={6}>
-                        <EmptyState compact icon="shopping_bag" title="No items in this order" description="Add a product from the catalog above." />
-                      </td>
-                    </tr>
-                  ) : (
-                    editableItems.map((item) => (
-                      <tr key={item.id}>
-                        <td className="max-w-[240px] font-medium">
-                          <div className="flex items-center gap-2.5">
-                            <ProductThumb src={item.thumbnail_url} alt={item.name} size="sm" />
-                            <span className="line-clamp-2 min-w-0">{item.name}</span>
-                          </div>
-                        </td>
-                        <td>
-                          <select
-                            aria-label={`Variation for ${item.name}`}
-                            value={item.variation}
-                            onChange={(e) => setEditableItems((prev) => prev.map((x) => (x.id === item.id ? { ...x, variation: e.target.value } : x)))}
-                            className="ui-input ui-input-sm w-auto min-w-[120px]"
+      {/* ---------- Edit items & Cost & margin dialog ---------- */}
+      <Modal
+        open={!!previewOrder && modalMode === 'edit_cost'}
+        onClose={handleClosePreview}
+        size="3xl"
+        title={
+          <span className="flex flex-wrap items-center gap-2">
+            Order <span className="ui-kbd-id text-[15px] text-primary">{previewOrder?.code}</span>
+            {previewOrder && <StatusBadge status={previewOrder.delivery_status} />}
+          </span>
+        }
+        description={
+          previewOrder && (
+            <>
+              Total <span className="font-semibold tabular-nums text-on-surface">{formatBDT(previewOrder.grand_total)}</span>
+              {previewInfo && <> · {previewInfo.name}</>}
+              {previewOrder.created_at && <> · <span className="tabular-nums">{formatLocalDateTime(previewOrder.created_at)}</span></>}
+            </>
+          )
+        }
+        headerExtra={
+          <div className="border-b border-outline-variant px-3 sm:px-4">
+            <Tabs
+              value="edit_cost"
+              onChange={() => {}}
+              tabs={[{ key: 'edit_cost', label: 'Edit items & Cost & margin', icon: 'edit_note', count: editableItems.length }] as const}
+            />
+          </div>
+        }
+        bodyClassName="pt-4"
+        footer={
+          previewOrder && (
+            <>
+              <Button variant="outline" onClick={handleClosePreview}>Close</Button>
+              <Button variant="outline" iconLeft="save" isLoading={savingExpense} loadingText="Saving…" onClick={handleSaveOrderExpenses}>
+                Save costs
+              </Button>
+              {canEditItems ? (
+                <Button variant="primary" iconLeft="save" isLoading={savingItems} loadingText="Saving…" onClick={handleSaveEditedItems} disabled={editableItems.length === 0}>
+                  Save items & stock
+                </Button>
+              ) : (
+                <Button
+                  variant="primary"
+                  iconLeft="exchange"
+                  onClick={() => {
+                    const id = previewOrder.id;
+                    handleClosePreview();
+                    navigate(`/orders/${id}/exchange`);
+                  }}
+                >
+                  Exchange order
+                </Button>
+              )}
+            </>
+          )
+        }
+      >
+        {previewOrder && (
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
+            <div className="min-w-0 space-y-3 lg:col-span-8">
+              {!canEditItems ? (
+                <InlineAlert tone="warning" title="Edit locked — Only Exchange is allowed">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span>{editEligibility.reason} You can still record courier & packaging costs on the right.</span>
+                  </div>
+                </InlineAlert>
+              ) : (
+                <div className="rounded-xl border border-outline-variant p-2.5 sm:p-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="shrink-0 text-xs font-medium text-on-surface">Add product</span>
+                    <div className="min-w-[220px] flex-1">
+                      <SearchInput value={itemSearch} onChange={setItemSearch} placeholder="Search product name or SKU…" size="sm" />
+                    </div>
+                  </div>
+                  <div className="custom-scrollbar mt-2 flex max-h-[60px] flex-wrap gap-1.5 overflow-y-auto">
+                    {catalogProducts
+                      .filter((p) => !itemSearch || p.name.toLowerCase().includes(itemSearch.toLowerCase()) || String(p.sku).toLowerCase().includes(itemSearch.toLowerCase()))
+                      .slice(0, 8)
+                      .map((prod) => {
+                        const prodStock = Array.isArray(prod.variations) && prod.variations.length > 0
+                          ? prod.variations.reduce((s: number, v: any) => s + (Number(v.qty) || 0), 0)
+                          : Number(prod.current_stock) || 0;
+                        const outOfStock = prodStock <= 0;
+                        return (
+                          <button
+                            key={prod.id}
+                            type="button"
+                            disabled={outOfStock}
+                            onClick={() => handleAddItemToOrder(prod)}
+                            className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-outline-variant bg-surface py-0.5 pl-1 pr-2.5 text-[11.5px] font-medium text-on-surface transition-colors hover:border-primary/40 hover:bg-primary-soft disabled:cursor-not-allowed disabled:opacity-45"
                           >
-                            {item.available_variations.map((v) => (
-                              <option key={v} value={v}>{v}</option>
-                            ))}
-                          </select>
-                        </td>
-                        <td className="num">{formatBDT(item.price)}</td>
-                        <td>
-                          <QtyStepper value={item.quantity} onDec={() => handleItemQtyChange(item.id, -1)} onInc={() => handleItemQtyChange(item.id, 1)} label={item.name} />
-                        </td>
-                        <td className="num font-semibold">{formatBDT(item.price * item.quantity)}</td>
-                        <td className="text-right">
-                          <Button variant="ghost" size="sm" iconOnly iconLeft="delete" title={`Remove ${item.name}`} onClick={() => handleRemoveItem(item.id)} className="hover:!text-error" />
+                            <ProductThumb src={prod.thumbnail_url} alt="" size="xs" className="rounded-full" />
+                            <Icon name="add" size={12} className="text-primary" />
+                            <span className="max-w-[210px] truncate">{prod.name}</span>
+                            <span className="tabular-nums text-on-surface-variant">{formatBDT(prod.unit_price)}</span>
+                            <span className={cx('tabular-nums text-[11px]', outOfStock ? 'text-error' : 'text-on-surface-muted')}>
+                              ({prodStock})
+                            </span>
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+
+              <div className="overflow-x-auto rounded-xl border border-outline-variant lg:overflow-visible">
+                <table className="ui-table w-full">
+                  <thead>
+                    <tr>
+                      <th>Product</th>
+                      <th>Variation</th>
+                      <th className="num">Unit price</th>
+                      <th>Quantity</th>
+                      <th className="num">Subtotal</th>
+                      <th className="w-9 text-right"><span className="sr-only">Remove</span></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {loadingItems ? (
+                      <TableSkeleton rows={3} cols={6} />
+                    ) : editableItems.length === 0 ? (
+                      <tr>
+                        <td colSpan={6}>
+                          <EmptyState compact icon="shopping_bag" title="No items in this order" description="Add a product from the catalog above." />
                         </td>
                       </tr>
-                    ))
+                    ) : (
+                      editableItems.map((item) => {
+                        const varOpts = item.available_variation_stocks.length > 0
+                          ? item.available_variation_stocks
+                          : item.available_variations.map((v) => ({ variant: v, qty: 0 }));
+                        const maxQty = getItemMaxQty(item);
+                        return (
+                        <tr key={item.id}>
+                          <td className="max-w-[210px] font-medium">
+                            <div className="flex items-center gap-2">
+                              <ProductThumb src={item.thumbnail_url} alt={item.name} size="sm" />
+                              <span className="line-clamp-2 min-w-0 text-[12.5px] leading-snug">{item.name}</span>
+                            </div>
+                          </td>
+                          <td>
+                            <VariationStockSelect
+                              ariaLabel={`Variation for ${item.name}`}
+                              value={item.variation}
+                              originalValue={item.original_variation}
+                              options={varOpts}
+                              disabled={!canEditItems}
+                              onChange={(nextVar) => {
+                                const match = varOpts.find((s) => s.variant === nextVar);
+                                if (!match || match.qty <= 0) return;
+                                setEditableItems((prev) =>
+                                  prev.map((x) =>
+                                    x.id === item.id
+                                      ? {
+                                          ...x,
+                                          variation: nextVar,
+                                          quantity: Math.min(x.quantity, Math.max(1, match.qty)),
+                                        }
+                                      : x
+                                  )
+                                );
+                              }}
+                            />
+                          </td>
+                          <td className="num whitespace-nowrap">{formatBDT(item.price)}</td>
+                          <td>
+                            <QtyStepper value={item.quantity} onDec={() => handleItemQtyChange(item.id, -1)} onInc={() => handleItemQtyChange(item.id, 1)} label={item.name} max={maxQty} disabled={!canEditItems} />
+                          </td>
+                          <td className="num whitespace-nowrap font-semibold">{formatBDT(item.price * item.quantity)}</td>
+                          <td className="w-9 text-right">
+                            <Button variant="ghost" size="sm" iconOnly iconLeft="delete" title={`Remove ${item.name}`} disabled={!canEditItems} onClick={() => handleRemoveItem(item.id)} className="hover:!text-error" />
+                          </td>
+                        </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex flex-col gap-3 rounded-xl bg-surface-container-low px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-xs leading-relaxed text-on-surface-variant">
+                  {canEditItems
+                    ? 'Saving updates the order lines, recalculates the order total (with shipping & discount) and adjusts product stock by the difference.'
+                    : 'Items can no longer be modified for this order. Use Exchange order to swap products or adjust quantities.'}
+                </p>
+                <div className="shrink-0 space-y-0.5 sm:text-right">
+                  <div className="flex items-center justify-between gap-4 text-xs text-on-surface-variant sm:justify-end">
+                    <span>Items subtotal</span>
+                    <span className="font-medium tabular-nums text-on-surface">{formatBDT(editedSubtotal)}</span>
+                  </div>
+                  {orderShippingTotal > 0 && (
+                    <div className="flex items-center justify-between gap-4 text-xs text-on-surface-variant sm:justify-end">
+                      <span>Delivery charge</span>
+                      <span className="font-medium tabular-nums text-on-surface">+ {formatBDT(orderShippingTotal)}</span>
+                    </div>
                   )}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="flex flex-col gap-3 rounded-xl bg-surface-container-low p-4 sm:flex-row sm:items-center sm:justify-between">
-              <p className="text-xs leading-relaxed text-on-surface-variant">
-                Saving updates the order lines, recalculates the order total and adjusts product stock by the difference.
-              </p>
-              <div className="shrink-0 sm:text-right">
-                <p className="text-xs text-on-surface-variant">New items subtotal</p>
-                <p className="text-lg font-bold tabular-nums text-on-surface">{formatBDT(editedSubtotal)}</p>
+                  {orderTaxTotal > 0 && (
+                    <div className="flex items-center justify-between gap-4 text-xs text-on-surface-variant sm:justify-end">
+                      <span>Tax</span>
+                      <span className="font-medium tabular-nums text-on-surface">+ {formatBDT(orderTaxTotal)}</span>
+                    </div>
+                  )}
+                  {orderDiscountTotal > 0 && (
+                    <div className="flex items-center justify-between gap-4 text-xs text-on-surface-variant sm:justify-end">
+                      <span>Discount</span>
+                      <span className="font-medium tabular-nums text-error">− {formatBDT(orderDiscountTotal)}</span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between gap-4 border-t border-outline-variant/60 pt-1 sm:justify-end">
+                    <span className="text-xs font-medium text-on-surface-variant">Order grand total</span>
+                    <span className="text-lg font-bold tabular-nums text-on-surface">{formatBDT(liveOrderGrandTotal)}</span>
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
-        )}
 
-        {previewOrder && modalTab === 'expenses' && (
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-            <section className="rounded-xl border border-outline-variant p-4">
-              <h3 className="text-sm font-semibold text-on-surface">Courier & packaging costs</h3>
-              <p className="mb-4 mt-0.5 text-xs text-on-surface-variant">Recorded for this order and used in the P&L report.</p>
-              <div className="grid grid-cols-2 gap-3">
-                <MoneyField id="c-fee" label="Delivery fee" value={courierFeeInput} onChange={setCourierFeeInput} />
-                <MoneyField id="c-pack" label="Packaging" value={packagingCostInput} onChange={setPackagingCostInput} />
-                <MoneyField id="c-ret" label="Return / COD penalty" value={returnFeeInput} onChange={setReturnFeeInput} />
-                <MoneyField id="c-oth" label="Other cost" value={otherCostInput} onChange={setOtherCostInput} />
-              </div>
-            </section>
+            <div className="space-y-4 lg:col-span-4">
+              <section className="rounded-xl border border-outline-variant p-4">
+                <h3 className="text-sm font-semibold text-on-surface">Courier & packaging costs</h3>
+                <p className="mb-4 mt-0.5 text-xs text-on-surface-variant">Recorded for this order and used in the P&L report.</p>
+                <div className="grid grid-cols-2 gap-3">
+                  <MoneyField id="c-fee" label="Delivery fee" value={courierFeeInput} onChange={setCourierFeeInput} />
+                  <MoneyField id="c-pack" label="Packaging" value={packagingCostInput} onChange={setPackagingCostInput} />
+                  <MoneyField id="c-ret" label="Return / COD penalty" value={returnFeeInput} onChange={setReturnFeeInput} />
+                  <MoneyField id="c-oth" label="Other cost" value={otherCostInput} onChange={setOtherCostInput} />
+                </div>
+              </section>
 
-            <section className="flex flex-col gap-4 rounded-xl border border-outline-variant p-4">
-              <h3 className="text-sm font-semibold text-on-surface">Order margin</h3>
-              <div className="divide-y divide-outline-variant">
-                <KeyValue label="Order grand total"><span className="tabular-nums">{formatBDT(previewOrder.grand_total)}</span></KeyValue>
-                <KeyValue label="Courier & packaging"><span className="tabular-nums text-error">− {formatBDT(totalOrderExpenses)}</span></KeyValue>
-              </div>
-              <div className="mt-auto flex items-baseline justify-between gap-3 rounded-lg bg-primary-soft px-4 py-3">
-                <span className="text-[13px] font-semibold text-on-primary-soft">Net before product cost</span>
-                <span className="text-lg font-bold tabular-nums text-on-surface">
-                  {formatBDT((Number(previewOrder.grand_total) || 0) - totalOrderExpenses)}
-                </span>
-              </div>
-            </section>
+              <section className="flex flex-col gap-4 rounded-xl border border-outline-variant p-4">
+                <h3 className="text-sm font-semibold text-on-surface">Order margin</h3>
+                <div className="divide-y divide-outline-variant">
+                  {!loadingItems && editableItems.length > 0 && (
+                    <KeyValue label="Items + delivery">
+                      <span className="tabular-nums text-xs text-on-surface-variant">
+                        {formatBDT(editedSubtotal)}{orderShippingTotal > 0 ? ` + ${formatBDT(orderShippingTotal)}` : ''}
+                      </span>
+                    </KeyValue>
+                  )}
+                  <KeyValue label="Order grand total"><span className="tabular-nums">{formatBDT(liveOrderGrandTotal)}</span></KeyValue>
+                  <KeyValue label="Courier & packaging"><span className="tabular-nums text-error">− {formatBDT(totalOrderExpenses)}</span></KeyValue>
+                </div>
+                <div className="mt-auto flex items-baseline justify-between gap-3 rounded-lg bg-primary-soft px-4 py-3">
+                  <span className="text-[13px] font-semibold text-on-primary-soft">Net before product cost</span>
+                  <span className="text-lg font-bold tabular-nums text-on-surface">
+                    {formatBDT(liveOrderGrandTotal - totalOrderExpenses)}
+                  </span>
+                </div>
+              </section>
+            </div>
           </div>
         )}
       </Modal>

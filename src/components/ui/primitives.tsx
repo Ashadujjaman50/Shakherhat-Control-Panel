@@ -65,6 +65,29 @@ export function Card({
   );
 }
 
+export function CourierLogo({
+  provider,
+  size = 16,
+  className = '',
+}: {
+  provider?: string | null;
+  size?: number;
+  className?: string;
+}) {
+  const key = String(provider || '').trim().toLowerCase();
+  if (key !== 'pathao' && key !== 'steadfast') return null;
+  const src = key === 'pathao' ? '/pathao-logo.png' : '/steadfast-logo.png';
+  const label = key === 'pathao' ? 'Pathao' : 'Steadfast';
+  return (
+    <img
+      src={src}
+      alt={label}
+      style={{ width: size, height: size }}
+      className={cx('inline-block shrink-0 bg-transparent object-contain', className)}
+    />
+  );
+}
+
 export function CardHeader({
   title,
   description,
@@ -76,7 +99,7 @@ export function CardHeader({
   title: React.ReactNode;
   description?: React.ReactNode;
   actions?: React.ReactNode;
-  icon?: string;
+  icon?: React.ReactNode;
   className?: string;
   divider?: boolean;
 }) {
@@ -90,8 +113,13 @@ export function CardHeader({
     >
       <div className="flex min-w-0 items-center gap-3">
         {icon && (
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary-soft text-primary">
-            <Icon name={icon} size={18} />
+          <span
+            className={cx(
+              'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
+              typeof icon === 'string' ? 'bg-primary-soft text-primary' : 'bg-transparent'
+            )}
+          >
+            {typeof icon === 'string' ? <Icon name={icon} size={18} /> : icon}
           </span>
         )}
         <div className="min-w-0">
@@ -152,7 +180,7 @@ export function Badge({
       )}
     >
       {dot && <span className={cx('h-1.5 w-1.5 shrink-0 rounded-full', DOT_TONES[tone])} aria-hidden="true" />}
-      <span className="truncate">{children}</span>
+      <span className="inline-flex min-w-0 items-center gap-1.5 truncate">{children}</span>
     </span>
   );
 }
@@ -570,7 +598,7 @@ export function Modal({
   description?: React.ReactNode;
   children: React.ReactNode;
   footer?: React.ReactNode;
-  size?: 'sm' | 'md' | 'lg' | 'xl';
+  size?: 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '3xl';
   as?: 'div' | 'form';
   onSubmit?: (e: React.FormEvent) => void;
   headerExtra?: React.ReactNode;
@@ -629,7 +657,14 @@ export function Modal({
 
   if (!open) return null;
 
-  const width = { sm: 'sm:max-w-md', md: 'sm:max-w-lg', lg: 'sm:max-w-2xl', xl: 'sm:max-w-4xl' }[size];
+  const width = {
+    sm: 'sm:max-w-md',
+    md: 'sm:max-w-lg',
+    lg: 'sm:max-w-2xl',
+    xl: 'sm:max-w-4xl',
+    '2xl': 'sm:max-w-6xl',
+    '3xl': 'sm:max-w-[95vw] xl:max-w-[1340px]',
+  }[size];
   const Panel: any = as;
 
   return createPortal(

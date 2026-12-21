@@ -10,8 +10,12 @@ import Login from './pages/Login.js';
 import Dashboard from './pages/Dashboard.js';
 import Orders from './pages/Orders.js';
 import OrderDetail from './pages/OrderDetail.js';
+import OrderExchange from './pages/OrderExchange.js';
 import POS from './pages/POS.js';
 import Purchases from './pages/Purchases.js';
+import ProductPurchase from './pages/ProductPurchase.js';
+import ProductPurchaseHistory from './pages/ProductPurchaseHistory.js';
+import Suppliers from './pages/Suppliers.js';
 import Accounts from './pages/Accounts.js';
 import Customers from './pages/Customers.js';
 import Settings from './pages/Settings.js';
@@ -53,8 +57,13 @@ export default function App() {
               <Route path="/dashboard" element={<ProtectedRoute><Layout><Dashboard /></Layout></ProtectedRoute>} />
               <Route path="/orders" element={<ProtectedRoute><Layout><Orders /></Layout></ProtectedRoute>} />
               <Route path="/orders/:id" element={<ProtectedRoute><Layout><OrderDetail /></Layout></ProtectedRoute>} />
+              <Route path="/orders/:id/exchange" element={<ProtectedRoute><Layout><OrderExchange /></Layout></ProtectedRoute>} />
               <Route path="/pos" element={<ProtectedRoute><Layout><POS /></Layout></ProtectedRoute>} />
               <Route path="/purchases" element={<ProtectedRoute><Layout><Purchases /></Layout></ProtectedRoute>} />
+              <Route path="/product-purchase" element={<ProtectedRoute><Layout><ProductPurchase /></Layout></ProtectedRoute>} />
+              <Route path="/product-history" element={<ProtectedRoute><Layout><ProductPurchaseHistory /></Layout></ProtectedRoute>} />
+              <Route path="/product-history/:productId" element={<ProtectedRoute><Layout><ProductPurchaseHistory /></Layout></ProtectedRoute>} />
+              <Route path="/suppliers" element={<ProtectedRoute><Layout><Suppliers /></Layout></ProtectedRoute>} />
               <Route path="/accounts" element={<ProtectedRoute><Layout><Accounts /></Layout></ProtectedRoute>} />
               <Route path="/customers" element={<ProtectedRoute><Layout><Customers /></Layout></ProtectedRoute>} />
               <Route path="/settings" element={<ProtectedRoute><Layout><Settings /></Layout></ProtectedRoute>} />

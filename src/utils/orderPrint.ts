@@ -170,6 +170,7 @@ async function urlToDataUrl(rawUrl: string): Promise<string> {
 }
 
 async function resolveInvoiceLogoDataUrl(ps: PrintSettingsData): Promise<string> {
+  if (ps.logo_data_url === 'none') return '';
   if (ps.logo_data_url) return ps.logo_data_url;
   const resolved = await urlToDataUrl(`${window.location.origin}/thermal-logo.png`);
   return resolved || `${window.location.origin}/thermal-logo.png`;
@@ -346,7 +347,7 @@ export async function printOrderDocument(
     const logoMaxHeightPx = isNarrow ? 28 : 38;
     const qrPx = isNarrow ? 58 : 72;
 
-    const logoUrl = ps.logo_data_url || `${window.location.origin}/thermal-logo.png`;
+    const logoUrl = ps.logo_data_url === 'none' ? '' : (ps.logo_data_url || `${window.location.origin}/thermal-logo.png`);
     const paymentTypeLabel = formatPaymentTypeLabel(order);
 
     const itemRows = items
@@ -385,7 +386,7 @@ export async function printOrderDocument(
 </head>
 <body>
   <div style="text-align:center;border-bottom:1px dashed #64748b;padding-bottom:7px;margin-bottom:7px;">
-    <img src="${escapeHtml(logoUrl)}" alt="Logo" style="max-height:${logoMaxHeightPx}px;max-width:${logoMaxWidthMm}mm;width:auto;margin:0 auto 4px;display:block;object-fit:contain;" />
+    ${logoUrl ? `<img src="${escapeHtml(logoUrl)}" alt="Logo" style="max-height:${logoMaxHeightPx}px;max-width:${logoMaxWidthMm}mm;width:auto;margin:0 auto 4px;display:block;object-fit:contain;" />` : ''}
     ${ps.business_name.trim() ? `<div style="font-size:${isNarrow ? 12 : 14}px;font-weight:700;">${escapeHtml(ps.business_name)}</div>` : ''}
     ${ps.address.trim() ? `<div style="font-size:${isNarrow ? 9 : 10.5}px;color:#475569;">${escapeHtml(ps.address)}</div>` : ''}
     ${ps.phone.trim() ? `<div style="font-size:${isNarrow ? 9 : 10.5}px;color:#475569;">Ph: ${escapeHtml(ps.phone)}</div>` : ''}
@@ -440,6 +441,13 @@ export async function printOrderDocument(
         : `COD: ${money2(totals.grandTotal)}`;
     const sellerName = ps.business_name.trim() || 'Shakherhat.com';
     const sellerAddress = ps.address.trim() || 'Ashuganj, Brahmanbaria, Bangladesh';
+    const courierProviderLower = String(courier.provider || '').trim().toLowerCase();
+    const courierLogoUrl =
+      courierProviderLower === 'pathao'
+        ? `${window.location.origin}/pathao-logo.png`
+        : courierProviderLower === 'steadfast'
+          ? `${window.location.origin}/steadfast-logo.png`
+          : '';
 
     const html = `<!doctype html>
 <html>
@@ -460,8 +468,9 @@ export async function printOrderDocument(
         <div style="font-size:10px;color:#475569;">${escapeHtml(sellerAddress)}</div>
       </div>
       <div style="text-align:right;">
-        <div style="font-size:11px;font-weight:700;padding:3px 8px;border:1px solid #0f172a;border-radius:4px;">
-          ${escapeHtml(courier.provider === 'Unassigned' ? 'DELIVERY' : courier.provider.toUpperCase())}
+        <div style="display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;padding:3px 8px;border:1px solid #0f172a;border-radius:4px;background:transparent;">
+          ${courierLogoUrl ? `<img src="${courierLogoUrl}" alt="${escapeHtml(courier.provider)}" style="width:14px;height:14px;object-fit:contain;background:transparent;display:block;" />` : ''}
+          <span>${escapeHtml(courier.provider === 'Unassigned' ? 'DELIVERY' : courier.provider.toUpperCase())}</span>
         </div>
       </div>
     </div>

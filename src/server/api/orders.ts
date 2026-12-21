@@ -1,7 +1,7 @@
 import express from 'express';
 import pool from '../db.js';
 import { getDb } from '../sqlite.js';
-import { buildUploadUrl, getCurrentDateTime, mergeDeliveryHistory, parseShippingJson } from '../utils/orderParsers.js';
+import { buildUploadUrl, getCurrentDateTime, getLocalDateString, mergeDeliveryHistory, parseShippingJson } from '../utils/orderParsers.js';
 import { getSteadfastCredentials } from '../utils/steadfastConfig.js';
 import { getPathaoEnvConfig, pathaoRequest } from '../utils/pathaoClient.js';
 
@@ -10,7 +10,11 @@ const router = express.Router();
 const STATUS_MAP: Record<string, { delivery_status: string, pathao_status: string, history_key: string }> = {
   "pending": { delivery_status: 'pending', pathao_status: 'Pending', history_key: 'pending' },
   "confirmed": { delivery_status: 'confirmed', pathao_status: 'Pending', history_key: 'confirmed' },
+  "picked": { delivery_status: 'picked_up', pathao_status: 'Picked', history_key: 'picked_up' },
+  "picked up": { delivery_status: 'picked_up', pathao_status: 'Picked Up', history_key: 'picked_up' },
+  "on the way to delivery hub": { delivery_status: 'on_the_way', pathao_status: 'On the Way To Delivery Hub', history_key: 'in_transit' },
   "in transit": { delivery_status: 'on_the_way', pathao_status: 'In Transit', history_key: 'in_transit' },
+  "on the way": { delivery_status: 'on_the_way', pathao_status: 'On The Way', history_key: 'on_the_way' },
   "assigned for delivery": { delivery_status: 'on_the_way', pathao_status: 'Assigned for Delivery', history_key: 'assigned_for_delivery' },
   "at delivery hub": { delivery_status: 'on_the_way', pathao_status: 'At Delivery Hub', history_key: 'at_delivery_hub' },
   "on hold": { delivery_status: 'on_the_way', pathao_status: 'On Hold', history_key: 'on_hold' },
@@ -43,8 +47,89 @@ function formatBdPhoneForCourier(rawPhone: string): string {
   return digits || '01700000000';
 }
 
+function computeOrderPaymentLedger(order: any, dbInstance?: any) {
+  const db = dbInstance || getDb();
+  const orderIdStr = String(order?.id || '');
+  const grandTotal = Math.max(0, Number(order?.grand_total) || 0);
+  const isPaid = String(order?.payment_status || '').trim().toLowerCase() === 'paid';
+
+  let payments: any[] = [];
+  let exchanges: any[] = [];
+  try {
+    payments = db
+      .prepare('SELECT * FROM order_payments WHERE order_id = ? ORDER BY payment_date DESC, id DESC')
+      .all(orderIdStr) as any[];
+    exchanges = db
+      .prepare('SELECT id, previous_total, new_total, extra_payable, extra_collected FROM order_exchanges WHERE order_id = ? ORDER BY id ASC')
+      .all(orderIdStr) as any[];
+  } catch {
+    // Ignore SQLite read error
+  }
+
+  const ledgerPaid = payments.reduce((sum, p) => sum + Math.max(0, Number(p.amount) || 0), 0);
+
+  if (!isPaid) {
+    const exchangeExtraCollected = exchanges.reduce((sum, ex) => sum + Math.max(0, Number(ex.extra_collected) || 0), 0);
+    // Avoid double-counting: only count exchange.extra_collected if no matching 'exchange' row exists in order_payments
+    const hasExchangeLedgerRows = payments.some((p) => p.source === 'exchange');
+    const totalPaid = Math.round((ledgerPaid + (hasExchangeLedgerRows ? 0 : exchangeExtraCollected)) * 100) / 100;
+    const remainingDue = Math.max(0, Math.round((grandTotal - totalPaid) * 100) / 100);
+    return {
+      grand_total: grandTotal,
+      total_paid: totalPaid,
+      remaining_due: remainingDue,
+      is_partial: totalPaid > 0 && remainingDue > 0,
+      payments,
+    };
+  }
+
+  // Order is already Marked Paid: check if any exchange created an unpaid extra balance
+  if (ledgerPaid >= grandTotal && grandTotal > 0) {
+    return {
+      grand_total: grandTotal,
+      total_paid: ledgerPaid,
+      remaining_due: 0,
+      is_partial: false,
+      payments,
+    };
+  }
+
+  const extraDueFromExchange =
+    exchanges.length > 0 ? Math.max(0, grandTotal - (Number(exchanges[0].previous_total) || 0)) : 0;
+  const remainingDue = Math.max(0, Math.round((extraDueFromExchange - ledgerPaid) * 100) / 100);
+  const totalPaid = Math.max(0, Math.round((grandTotal - remainingDue) * 100) / 100);
+  return {
+    grand_total: grandTotal,
+    total_paid: totalPaid,
+    remaining_due: remainingDue,
+    is_partial: remainingDue > 0,
+    payments,
+  };
+}
+
+function computeDefaultOrderCodAmount(order: any, exchangeRow?: any): number {
+  const isPaid = String(order?.payment_status || '').trim().toLowerCase() === 'paid';
+  const ledger = computeOrderPaymentLedger(order);
+
+  if (exchangeRow) {
+    if (isPaid) {
+      const extraPayable = Math.max(0, (Number(exchangeRow.new_total) || 0) - (Number(exchangeRow.previous_total) || 0));
+      const extraCollected = Math.max(0, Number(exchangeRow.extra_collected) || 0);
+      return Math.max(0, Math.round(Math.min(extraPayable - extraCollected, ledger.remaining_due)));
+    }
+    const baseRemaining = Math.max(0, Number(exchangeRow.new_total ?? order?.grand_total) || 0);
+    return Math.max(0, Math.round(Math.min(baseRemaining, ledger.remaining_due)));
+  }
+
+  return Math.max(0, Math.round(ledger.remaining_due));
+}
+
 // Helper to create Pathao order (auto-issues/refreshes token on 401)
-async function createPathaoOrderBackend(order: any, storeIdOverride?: string | number) {
+async function createPathaoOrderBackend(
+  order: any,
+  storeIdOverride?: string | number,
+  options?: { merchantOrderId?: string; amountToCollect?: number; specialInstruction?: string }
+) {
   const cfg = getPathaoEnvConfig();
   const resolvedStoreId = Number(storeIdOverride || cfg.storeId);
   if (!resolvedStoreId) {
@@ -71,18 +156,22 @@ async function createPathaoOrderBackend(order: any, storeIdOverride?: string | n
     recipientAddress = [recipientAddress || 'Customer Address', 'Bangladesh'].filter(Boolean).join(', ');
   }
 
+  const defaultCod = computeDefaultOrderCodAmount(order);
+  const resolvedCod =
+    options?.amountToCollect !== undefined ? Math.max(0, Math.round(Number(options.amountToCollect) || 0)) : defaultCod;
+
   const payload = {
     store_id: resolvedStoreId,
-    merchant_order_id: String(order.code || order.id),
+    merchant_order_id: String(options?.merchantOrderId || order.code || order.id),
     recipient_name: recipientName,
     recipient_phone: recipientPhone,
     recipient_address: recipientAddress.slice(0, 220),
     delivery_type: 48,
     item_type: 2,
-    special_instruction: String(order.order_note || 'Standard Delivery').slice(0, 500),
+    special_instruction: String(options?.specialInstruction || order.order_note || 'Standard Delivery').slice(0, 500),
     item_quantity: 1,
     item_weight: 0.5,
-    amount_to_collect: order.payment_status === 'paid' ? 0 : Math.round(Number(order.grand_total) || 0),
+    amount_to_collect: resolvedCod,
   };
 
   const data = await pathaoRequest('/aladdin/api/v1/orders', {
@@ -108,6 +197,11 @@ function sanitizeSteadfastText(value: string, maxLen: number): string {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, maxLen);
+}
+
+function isSteadfastPartialReturnStatus(rawStatus: any): boolean {
+  const norm = String(rawStatus || '').trim().replace(/[\s_()-]+/g, ' ').toLowerCase();
+  return norm.startsWith('partial delivered return');
 }
 
 function mapSteadfastStatus(rawStatus: string): {
@@ -147,11 +241,35 @@ function mapSteadfastStatus(rawStatus: string): {
   if (s === 'pending') {
     return { delivery_status: 'on_the_way', steadfast_status: 'Pending' };
   }
-  if (norm.startsWith('cancelled return') || norm.startsWith('partial delivered return')) {
+  if (norm === 'partial delivered return proccessing' || norm === 'partial delivered return processing') {
+    return { delivery_status: 'cancelled', steadfast_status: 'Partial Delivered (Return Processing)' };
+  }
+  if (norm === 'partial delivered return rider assigned') {
+    return { delivery_status: 'cancelled', steadfast_status: 'Partial Delivered (Rider Returning)' };
+  }
+  if (norm === 'partial delivered return received') {
+    return { delivery_status: 'cancelled', steadfast_status: 'Partial Delivered (Return Received)' };
+  }
+  if (norm.startsWith('partial delivered return')) {
+    return { delivery_status: 'cancelled', steadfast_status: rawStatus };
+  }
+  if (norm === 'cancelled return proccessing' || norm === 'cancelled return processing') {
+    return { delivery_status: 'cancelled', steadfast_status: 'Cancelled (Return Processing)' };
+  }
+  if (norm === 'cancelled return rider assigned') {
+    return { delivery_status: 'cancelled', steadfast_status: 'Cancelled (Rider Returning)' };
+  }
+  if (norm === 'cancelled return received') {
+    return { delivery_status: 'cancelled', steadfast_status: 'Cancelled (Return Received)' };
+  }
+  if (norm.startsWith('cancelled return')) {
     return { delivery_status: 'cancelled', steadfast_status: rawStatus };
   }
   if (s === 'exceptional') {
     return { delivery_status: 'on_the_way', steadfast_status: 'Exceptional' };
+  }
+  if (s === 'unknown') {
+    return { delivery_status: 'on_the_way', steadfast_status: 'Unknown' };
   }
   return { delivery_status: 'on_the_way', steadfast_status: rawStatus || 'In Transit' };
 }
@@ -170,20 +288,21 @@ async function fetchOrder(connection: any, orderId: string) {
 
 // Normalize Pathao API Response
 function normalizeApiResponse(responseData: any) {
-  let order_status = responseData?.order_status ?? responseData?.order_status_slug ?? responseData?.status ?? '';
+  const src = responseData?.data && typeof responseData.data === 'object' ? responseData.data : responseData;
+  let order_status = src?.order_status ?? src?.order_status_slug ?? src?.status ?? '';
   if (order_status === null || order_status === undefined || order_status === 'null' || order_status === 'undefined') {
     order_status = '';
   }
 
-  let payment_status = responseData?.payment_status ?? '';
+  let payment_status = src?.payment_status ?? '';
   if (payment_status === null || payment_status === undefined || payment_status === 'null' || payment_status === 'undefined') {
     payment_status = '';
   }
 
   return {
     raw_status: String(order_status).trim(),
-    lower_status: String(order_status).trim().replace(/\s+/g, " ").toLowerCase(),
-    payment_status: String(payment_status).trim().replace(/\s+/g, " ").toLowerCase()
+    lower_status: String(order_status).trim().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').toLowerCase(),
+    payment_status: String(payment_status).trim().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').toLowerCase()
   };
 }
 
@@ -292,24 +411,133 @@ router.get('/', async (req, res) => {
   }
 });
 
-// GET Steadfast fraud score / customer delivery record by phone
+async function getSiteCustomerOrderHistory(normalizedPhone: string) {
+  const core10 = normalizedPhone.slice(-10);
+  const [rows]: any = await pool.query(
+    `SELECT o.id, o.code, o.delivery_status, o.payment_status, o.grand_total, o.pathao_status, o.steadfast_status, o.shipping_address, o.created_at, u.phone AS user_phone
+     FROM \`orders\` o
+     LEFT JOIN \`users\` u ON u.id = o.user_id
+     WHERE o.shipping_address LIKE ? OR u.phone LIKE ?
+     ORDER BY o.created_at DESC, o.id DESC
+     LIMIT 200`,
+    [`%${core10}%`, `%${core10}%`]
+  );
+
+  const matched = (rows || []).filter((r: any) => {
+    const shipPhone = formatBdPhoneForCourier(parseShippingJson(r.shipping_address).phone || '');
+    const usrPhone = formatBdPhoneForCourier(r.user_phone || '');
+    return shipPhone === normalizedPhone || usrPhone === normalizedPhone;
+  });
+
+  let delivered = 0;
+  let cancelled = 0;
+  let active = 0;
+  let totalSpent = 0;
+
+  for (const r of matched) {
+    const ds = String(r.delivery_status || 'pending').toLowerCase().trim();
+    const ps = String(r.pathao_status || '').toLowerCase().trim();
+    const ss = String(r.steadfast_status || '').toLowerCase().trim();
+
+    if (
+      ['cancel', 'cancelled'].includes(ds) ||
+      ['return', 'returned', 'paid return'].includes(ps) ||
+      ['return', 'returned', 'cancelled'].includes(ss) ||
+      ss.includes('return')
+    ) {
+      cancelled += 1;
+    } else if (
+      ds === 'delivered' ||
+      ps === 'delivered' ||
+      ps === 'partial delivery' ||
+      ss === 'delivered' ||
+      (ss.startsWith('partial delivered') && !ss.includes('return'))
+    ) {
+      delivered += 1;
+      totalSpent += Number(r.grand_total) || 0;
+    } else {
+      active += 1;
+      totalSpent += Number(r.grand_total) || 0;
+    }
+  }
+
+  return {
+    total: matched.length,
+    delivered,
+    active,
+    cancelled,
+    total_spent: Math.round(totalSpent * 100) / 100,
+    recent_orders: matched.slice(0, 5).map((r: any) => ({
+      id: r.id,
+      code: r.code,
+      delivery_status: r.delivery_status,
+      payment_status: r.payment_status,
+      grand_total: Number(r.grand_total) || 0,
+      created_at: r.created_at,
+    })),
+  };
+}
+
+// GET customer's previous order statuses on this site by phone (local DB only)
+router.get('/customer-history/:phone', async (req, res) => {
+  try {
+    const normalizedPhone = formatBdPhoneForCourier(String(req.params.phone || ''));
+    if (!/^01[3-9]\d{8}$/.test(normalizedPhone)) {
+      return res.json({ success: true, site_orders: { total: 0, delivered: 0, active: 0, cancelled: 0, total_spent: 0, recent_orders: [] } });
+    }
+    const siteOrders = await getSiteCustomerOrderHistory(normalizedPhone);
+    res.json({ success: true, site_orders: siteOrders });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET Steadfast fraud score / customer delivery record + site previous order statuses by phone
 router.get('/fraud-check/:phone', async (req, res) => {
   try {
     const sf = getSteadfastConfig();
-    const phone = encodeURIComponent(String(req.params.phone || '').trim());
-    const sfRes = await fetch(`${sf.baseUrl}/fraud_check/score/${phone}`, {
-      method: 'GET',
-      headers: {
-        'Api-Key': sf.apiKey,
-        'Secret-Key': sf.secretKey,
-        'Content-Type': 'application/json',
-      },
-    });
+    const normalizedPhone = formatBdPhoneForCourier(String(req.params.phone || ''));
+    if (!/^01[3-9]\d{8}$/.test(normalizedPhone)) {
+      return res.status(400).json({ error: 'Valid 11-digit BD mobile number (013–019) is required.' });
+    }
+    const [sfRes, siteOrders] = await Promise.all([
+      fetch(`${sf.baseUrl}/fraud_check/score/${encodeURIComponent(normalizedPhone)}`, {
+        method: 'GET',
+        headers: {
+          'Api-Key': sf.apiKey,
+          'Secret-Key': sf.secretKey,
+          'Content-Type': 'application/json',
+        },
+      }),
+      getSiteCustomerOrderHistory(normalizedPhone),
+    ]);
     const data: any = await sfRes.json();
-    if (!sfRes.ok) {
+    if (sfRes.status === 429) {
+      return res.status(429).json({
+        error: 'Steadfast fraud-check rate limit reached. Please try again shortly.',
+        site_orders: siteOrders,
+      });
+    }
+    if (!sfRes.ok || data?.status === 401 || data?.status === 403) {
       throw new Error(data?.message || 'Fraud check failed');
     }
-    res.json({ success: true, data });
+    res.json({
+      success: true,
+      data: {
+        phone: data.phone || normalizedPhone,
+        delivery_ratio: data.delivery_ratio ?? null,
+        cancellation_ratio: data.cancellation_ratio ?? null,
+        volume_band: data.volume_band ?? null,
+        volume_range: data.volume_range ?? null,
+        delivered_count: data.delivered_count ?? null,
+        cancelled_count: data.cancelled_count ?? null,
+        total_reports: Number(data.total_reports) || 0,
+        fraud_categories: data.fraud_categories && !Array.isArray(data.fraud_categories) ? data.fraud_categories : {},
+        doubtful_reports: Boolean(data.doubtful_reports),
+        scoring_disabled: Boolean(data.scoring_disabled ?? true),
+        site_orders: siteOrders,
+      },
+    });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -364,7 +592,7 @@ router.get('/:id', async (req, res) => {
 async function restoreOrderStockIfNeeded(connection: any, orderId: number | string) {
   const db = getDb();
   const alreadyRestored = db
-    .prepare("SELECT id FROM order_stock_events WHERE order_id = ? AND event_type = 'restored'")
+    .prepare("SELECT id FROM order_stock_events WHERE order_id = ? AND event_type IN ('restored', 'partial_restored')")
     .get(String(orderId));
 
   if (alreadyRestored) {
@@ -433,11 +661,16 @@ async function adjustProductStockVariant(
   }
 }
 
-function recordStockRestoredEvent(orderId: number | string, restoredItems: { product_id: number; qty: number }[], note: string) {
+function recordStockRestoredEvent(
+  orderId: number | string,
+  restoredItems: { product_id: number; qty: number }[],
+  note: string,
+  eventType: 'restored' | 'partial_restored' = 'restored'
+) {
   const db = getDb();
   db.prepare(
-    "INSERT INTO order_stock_events (order_id, event_type, items_json, note) VALUES (?, 'restored', ?, ?)"
-  ).run(String(orderId), JSON.stringify(restoredItems), note);
+    'INSERT INTO order_stock_events (order_id, event_type, items_json, note) VALUES (?, ?, ?, ?)'
+  ).run(String(orderId), eventType, JSON.stringify(restoredItems), note);
 }
 
 // POST sync live Pathao status
@@ -458,6 +691,54 @@ router.post('/:id/sync-pathao', async (req, res) => {
   }
 });
 
+function extractServerLocalCalendarDate(raw: any): string {
+  if (!raw) return '';
+  const s = String(raw).trim();
+  if (!/[zZ]|[+-]\d{2}:?\d{2}$/.test(s)) {
+    const m = /^(\d{4}-\d{2}-\d{2})/.exec(s);
+    if (m) return m[1];
+  }
+  const d = raw instanceof Date ? raw : new Date(s);
+  if (Number.isNaN(d.getTime())) return '';
+  return getLocalDateString(d);
+}
+
+function getOrderItemEditEligibility(order: any): { allowed: boolean; reason?: string } {
+  const ds = String(order?.delivery_status || '').toLowerCase().trim();
+  const isCourierBooked = Boolean(
+    String(order?.pathao_consignment_id || '').trim() ||
+      String(order?.steadfast_consignment_id || '').trim() ||
+      String(order?.steadfast_tracking_code || '').trim()
+  );
+
+  let bookedRaw: any = order?.created_at;
+  try {
+    const history =
+      typeof order?.delivery_status_update_datetime === 'string' && order.delivery_status_update_datetime.trim()
+        ? JSON.parse(order.delivery_status_update_datetime)
+        : order?.delivery_status_update_datetime;
+    if (history && typeof history === 'object' && history.courier_booked) {
+      bookedRaw = history.courier_booked;
+    }
+  } catch {
+    // fallback to created_at
+  }
+
+  const bookedDate = extractServerLocalCalendarDate(bookedRaw);
+  const todayDate = getLocalDateString(new Date());
+
+  if (['delivered', 'cancelled'].includes(ds)) {
+    return { allowed: false, reason: `Order is already ${ds}. Item editing is locked — use Exchange instead.` };
+  }
+  if (isCourierBooked && bookedDate && bookedDate !== todayDate) {
+    return {
+      allowed: false,
+      reason: `Order was booked with courier on ${bookedDate}. Items can only be edited before booking or on the same day — please use Exchange instead.`,
+    };
+  }
+  return { allowed: true };
+}
+
 // POST manual consignment ID update in MySQL orders table
 router.post('/:id/manual-consignment', async (req, res) => {
   const orderId = req.params.id;
@@ -468,7 +749,8 @@ router.post('/:id/manual-consignment', async (req, res) => {
     await connection.beginTransaction();
     const order = await fetchOrder(connection, orderId);
 
-    const newDatesJson = mergeDeliveryHistory(order.delivery_status_update_datetime, { "confirmed": getCurrentDateTime() });
+    const now = getCurrentDateTime();
+    const newDatesJson = mergeDeliveryHistory(order.delivery_status_update_datetime, { confirmed: now, courier_booked: now });
 
     await updateDatabase(connection, order.id, {
       pathao_consignment_id: consignment_id,
@@ -510,7 +792,7 @@ router.post('/:id/send-pathao', async (req, res) => {
     const pathaoStatus = String(pathaoData.order_status || 'Pending');
     const now = getCurrentDateTime();
 
-    const newDatesJson = mergeDeliveryHistory(order.delivery_status_update_datetime, { confirmed: now });
+    const newDatesJson = mergeDeliveryHistory(order.delivery_status_update_datetime, { confirmed: now, courier_booked: now });
 
     await updateDatabase(connection, order.id, {
       pathao_consignment_id: consignmentId,
@@ -527,6 +809,14 @@ router.post('/:id/send-pathao', async (req, res) => {
 
     await connection.commit();
     const verifiedOrder = await verifyDatabase(connection, order.id);
+
+    stampLatestExchangeCourierBooking(order.id, {
+      provider: 'pathao',
+      consignmentId: String(consignmentId || ''),
+      trackingCode: String(verifiedOrder?.tracking_code || ''),
+      status: pathaoStatus,
+      deliveryFee,
+    });
 
     const db = getDb();
     db.prepare('INSERT INTO pathao_api_logs (action, status, details) VALUES (?, ?, ?)').run(
@@ -691,11 +981,11 @@ router.get('/:id/items', async (req, res) => {
 
     const productIds = Array.from(new Set(items.map((i: any) => i.product_id).filter(Boolean)));
     const stocksByProduct: Record<number, string[]> = {};
-    const stockMetaByProduct: Record<number, { variant: string; sku: string; variant_image_file_name: string | null }[]> = {};
+    const stockMetaByProduct: Record<number, { variant: string; sku: string; qty: number; variant_image_file_name: string | null }[]> = {};
     if (productIds.length > 0) {
       const placeholders = productIds.map(() => '?').join(',');
       const [stockRows]: any = await pool.query(
-        `SELECT ps.product_id, ps.variant, ps.sku, ps_u.file_name AS variant_image_file_name
+        `SELECT ps.product_id, ps.variant, ps.sku, ps.qty, ps_u.file_name AS variant_image_file_name
          FROM \`product_stocks\` ps
          LEFT JOIN \`uploads\` ps_u ON ps_u.id = ps.image
          WHERE ps.product_id IN (${placeholders})`,
@@ -708,6 +998,7 @@ router.get('/:id/items', async (req, res) => {
         stockMetaByProduct[s.product_id].push({
           variant: String(s.variant || '').trim(),
           sku: String(s.sku || '').trim(),
+          qty: Number(s.qty) || 0,
           variant_image_file_name: s.variant_image_file_name || null,
         });
       }
@@ -725,6 +1016,10 @@ router.get('/:id/items', async (req, res) => {
         ...item,
         sku: matchedStock?.sku || item.product_barcode || '',
         thumbnail_url: buildUploadUrl(imageFile),
+        available_stock: matchedStock ? matchedStock.qty : Number(item.current_stock) || 0,
+        available_variation_stocks: metaList.length > 0
+          ? metaList.map((m) => ({ variant: m.variant || 'Standard', qty: m.qty }))
+          : [{ variant: item.variation || 'Standard', qty: Number(item.current_stock) || 0 }],
         available_variations: stocksByProduct[item.product_id]?.length
           ? stocksByProduct[item.product_id]
           : item.variation
@@ -737,8 +1032,19 @@ router.get('/:id/items', async (req, res) => {
     const editHistory = db
       .prepare('SELECT * FROM order_item_edit_history WHERE order_id = ? ORDER BY created_at DESC LIMIT 10')
       .all(String(order.id));
+    const alreadyStockRestored = Boolean(
+      db
+        .prepare("SELECT id FROM order_stock_events WHERE order_id = ? AND event_type IN ('restored', 'partial_restored')")
+        .get(String(order.id))
+    );
 
-    res.json({ success: true, order_id: order.id, items: enriched, edit_history: editHistory });
+    res.json({
+      success: true,
+      order_id: order.id,
+      items: enriched,
+      edit_history: editHistory,
+      already_stock_restored: alreadyStockRestored,
+    });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -756,90 +1062,64 @@ router.put('/:id/items', async (req, res) => {
   try {
     await connection.beginTransaction();
     const order = await fetchOrder(connection, orderId);
+    const eligibility = getOrderItemEditEligibility(order);
+    if (!eligibility.allowed) {
+      await connection.rollback();
+      return res.status(403).json({ error: eligibility.reason || 'Order items cannot be edited; please use Exchange.' });
+    }
     const [existingRows]: any = await connection.query(
       'SELECT * FROM `order_details` WHERE `order_id` = ?',
       [order.id]
     );
 
-    const oldQtyByProduct = new Map<number, number>();
-    for (const row of existingRows) {
-      oldQtyByProduct.set(row.product_id, (oldQtyByProduct.get(row.product_id) || 0) + (Number(row.quantity) || 0));
-    }
+    const stockAdjustments = await applyOrderLineItemStockDeltas(connection, existingRows, incomingItems, getCurrentDateTime());
 
-    const newQtyByProduct = new Map<number, number>();
-    for (const item of incomingItems) {
-      const pid = Number(item.product_id);
-      const qty = Math.max(1, Number(item.quantity) || 1);
-      newQtyByProduct.set(pid, (newQtyByProduct.get(pid) || 0) + qty);
-    }
-
-    // Apply net stock delta on products.current_stock and product_stocks.qty
-    const stockNow = getCurrentDateTime();
-    const allProductIds = new Set([...oldQtyByProduct.keys(), ...newQtyByProduct.keys()]);
-    for (const pid of allProductIds) {
-      const delta = (oldQtyByProduct.get(pid) || 0) - (newQtyByProduct.get(pid) || 0);
-      if (delta !== 0) {
-        await connection.query(
-          'UPDATE `products` SET `current_stock` = GREATEST(0, `current_stock` + ?), `updated_at` = ? WHERE `id` = ?',
-          [delta, stockNow, pid]
-        );
-      }
-    }
-
-    const oldVariantQty = new Map<string, { product_id: number; variant: string; qty: number }>();
-    for (const row of existingRows) {
-      const pid = Number(row.product_id);
-      const variantName = String(row.variation || '').trim();
-      const vKey = `${pid}::${variantName.toLowerCase()}`;
-      const qty = Number(row.quantity) || 0;
-      const cur = oldVariantQty.get(vKey);
-      if (cur) cur.qty += qty;
-      else oldVariantQty.set(vKey, { product_id: pid, variant: variantName, qty });
-    }
-    const newVariantQty = new Map<string, { product_id: number; variant: string; qty: number }>();
-    for (const item of incomingItems) {
-      const pid = Number(item.product_id);
-      const variantName = String(item.variation ?? item.variant ?? '').trim();
-      const vKey = `${pid}::${variantName.toLowerCase()}`;
-      const qty = Math.max(1, Number(item.quantity) || 1);
-      const cur = newVariantQty.get(vKey);
-      if (cur) cur.qty += qty;
-      else newVariantQty.set(vKey, { product_id: pid, variant: variantName, qty });
-    }
-    const allVariantKeys = new Set([...oldVariantQty.keys(), ...newVariantQty.keys()]);
-    for (const vKey of allVariantKeys) {
-      const oldEntry = oldVariantQty.get(vKey);
-      const newEntry = newVariantQty.get(vKey);
-      const delta = (oldEntry?.qty || 0) - (newEntry?.qty || 0);
-      if (delta !== 0) {
-        const ref = oldEntry || newEntry!;
-        await adjustProductStockVariant(connection, ref.product_id, ref.variant, delta, stockNow);
-      }
-    }
+    // Preserve existing order-level shipping_cost if caller didn't supply explicit shipping override
+    const previousShipping = existingRows.reduce((sum: number, r: any) => sum + (Number(r.shipping_cost) || 0), 0);
+    const hasExplicitShippingTotal = req.body?.shipping_total !== undefined && req.body?.shipping_total !== null;
+    const hasPerItemShipping = incomingItems.some((it: any) => it.shipping_cost !== undefined);
+    const orderShippingTotal = hasExplicitShippingTotal
+      ? Math.max(0, Number(req.body.shipping_total) || 0)
+      : hasPerItemShipping
+        ? incomingItems.reduce((sum: number, it: any) => sum + (Number(it.shipping_cost) || 0), 0)
+        : previousShipping;
 
     // Replace order_details lines cleanly inside transaction
     const existingById = new Map<number, any>(existingRows.map((r: any) => [Number(r.id), r]));
     const keptIds = new Set<number>();
     const now = getCurrentDateTime();
-    let newItemsTotal = 0;
+    let newGrossTotal = 0;
+    let itemCouponTotal = 0;
 
-    for (const item of incomingItems) {
+    for (let idx = 0; idx < incomingItems.length; idx++) {
+      const item = incomingItems[idx];
       const qty = Math.max(1, Number(item.quantity) || 1);
       const unitPrice = Math.max(0, Number(item.price) || 0);
       const lineTotal = unitPrice * qty;
-      const shippingCost = Number(item.shipping_cost) || 0;
-      const tax = Number(item.tax) || 0;
-      const couponDiscount = Number(item.coupon_discount) || 0;
-      newItemsTotal += lineTotal + shippingCost + tax - couponDiscount;
-
       const existingId = item.order_detail_id ? Number(item.order_detail_id) : null;
-      if (existingId && existingById.has(existingId)) {
+      const existingRow = existingId ? existingById.get(existingId) : null;
+      const shippingCost = hasExplicitShippingTotal
+        ? idx === 0
+          ? orderShippingTotal
+          : 0
+        : item.shipping_cost !== undefined
+          ? Math.max(0, Number(item.shipping_cost) || 0)
+          : idx === 0
+            ? orderShippingTotal
+            : 0;
+      const tax = item.tax !== undefined ? Number(item.tax) || 0 : Number(existingRow?.tax) || 0;
+      const couponDiscount =
+        item.coupon_discount !== undefined ? Number(item.coupon_discount) || 0 : Number(existingRow?.coupon_discount) || 0;
+      newGrossTotal += lineTotal + shippingCost + tax;
+      itemCouponTotal += couponDiscount;
+
+      if (existingId && existingRow) {
         keptIds.add(existingId);
         await connection.query(
           `UPDATE \`order_details\`
-           SET \`product_id\` = ?, \`variation\` = ?, \`price\` = ?, \`quantity\` = ?, \`updated_at\` = ?
+           SET \`product_id\` = ?, \`variation\` = ?, \`price\` = ?, \`shipping_cost\` = ?, \`tax\` = ?, \`coupon_discount\` = ?, \`quantity\` = ?, \`updated_at\` = ?
            WHERE \`id\` = ? AND \`order_id\` = ?`,
-          [Number(item.product_id), item.variation || null, lineTotal, qty, now, existingId, order.id]
+          [Number(item.product_id), item.variation || null, lineTotal, shippingCost, tax, couponDiscount, qty, now, existingId, order.id]
         );
       } else {
         await connection.query(
@@ -873,7 +1153,9 @@ router.put('/:id/items', async (req, res) => {
     }
 
     const orderCoupon = Number(order.coupon_discount) || 0;
-    const newGrandTotal = Math.max(0, newItemsTotal - orderCoupon);
+    const effectiveDiscount =
+      orderCoupon > 0 && itemCouponTotal > 0 ? Math.max(orderCoupon, itemCouponTotal) : orderCoupon + itemCouponTotal;
+    const newGrandTotal = Math.max(0, newGrossTotal - effectiveDiscount);
     await updateDatabase(connection, order.id, { grand_total: newGrandTotal });
 
     await connection.commit();
@@ -896,7 +1178,7 @@ router.put('/:id/items', async (req, res) => {
   } catch (err: any) {
     if (connection) await connection.rollback();
     console.error('Edit Order Items Error:', err);
-    res.status(500).json({ error: err.message });
+    res.status(err?.message?.includes('Insufficient stock') ? 400 : 500).json({ error: err.message });
   } finally {
     if (connection) connection.release();
   }
@@ -1132,47 +1414,122 @@ router.post('/:id/cancel', async (req, res) => {
   }
 });
 
+async function createSteadfastOrderBackend(
+  order: any,
+  options?: {
+    invoice?: string;
+    codAmount?: number;
+    note?: string;
+    exchange?: boolean;
+    itemDescription?: string;
+    totalLot?: number;
+    alternativePhone?: string;
+    recipientEmail?: string;
+  }
+) {
+  const sf = getSteadfastConfig();
+  const shipping = parseShippingJson(order.shipping_address);
+  const defaultCod = computeDefaultOrderCodAmount(order);
+  const resolvedCod =
+    options?.codAmount !== undefined ? Math.max(0, Math.round(Number(options.codAmount) || 0)) : defaultCod;
+
+  let itemDescription = options?.itemDescription ? String(options.itemDescription).trim() : '';
+  let totalLot = options?.totalLot !== undefined ? Math.max(1, Number(options.totalLot) || 1) : 0;
+  if ((!itemDescription || !totalLot) && order?.id) {
+    try {
+      const [detailRows]: any = await pool.query(
+        `SELECT od.variation, od.quantity, p.name AS product_name
+         FROM \`order_details\` od
+         LEFT JOIN \`products\` p ON p.id = od.product_id
+         WHERE od.order_id = ?`,
+        [order.id]
+      );
+      if (Array.isArray(detailRows) && detailRows.length > 0) {
+        if (!totalLot) {
+          totalLot = Math.max(1, detailRows.reduce((s: number, r: any) => s + (Number(r.quantity) || 0), 0));
+        }
+        if (!itemDescription) {
+          itemDescription = detailRows
+            .map((r: any) => `${r.product_name || 'Item'}${r.variation ? ` (${r.variation})` : ''} x${Number(r.quantity) || 1}`)
+            .join(', ');
+        }
+      }
+    } catch {
+      // ignore description lookup errors
+    }
+  }
+
+  const rawInvoice = String(options?.invoice || order.code || order.id).replace(/[^a-zA-Z0-9_-]/g, '-');
+  const phone = formatBdPhoneForCourier(shipping.phone || '');
+  const altPhoneRaw = String(options?.alternativePhone || '').trim();
+  const altPhone = /^01[3-9]\d{8}$/.test(formatBdPhoneForCourier(altPhoneRaw)) && altPhoneRaw ? formatBdPhoneForCourier(altPhoneRaw) : '';
+  const emailRaw = String(options?.recipientEmail || shipping.email || '').trim();
+  const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailRaw) ? emailRaw : '';
+
+  const payload: Record<string, any> = {
+    invoice: sanitizeSteadfastText(rawInvoice, 100),
+    recipient_name: sanitizeSteadfastText(shipping.name || 'Customer', 100),
+    recipient_phone: sanitizeSteadfastText(phone, 40),
+    recipient_address: sanitizeSteadfastText(shipping.address || 'Dhaka, Bangladesh', 490),
+    cod_amount: Math.min(1000000, Math.max(0, resolvedCod)),
+    note: sanitizeSteadfastText(options?.note || order.order_note || '', 480),
+    total_lot: totalLot || 1,
+  };
+  if (itemDescription) {
+    payload.item_description = sanitizeSteadfastText(itemDescription, 255);
+  }
+  if (options?.exchange) {
+    payload.exchange = true;
+  }
+  if (altPhone && altPhone !== phone) {
+    payload.alternative_phone = altPhone;
+  }
+  if (validEmail) {
+    payload.recipient_email = validEmail;
+  }
+
+  const sfRes = await fetch(`${sf.baseUrl}/create_order`, {
+    method: 'POST',
+    headers: {
+      'Api-Key': sf.apiKey,
+      'Secret-Key': sf.secretKey,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  const sfData: any = await sfRes.json();
+  if (!sfRes.ok || sfData?.status !== 200) {
+    if (sfData?.code === 'SERVICE_TEMPORARILY_SUSPENDED') {
+      throw new Error(`Steadfast delivery temporarily suspended to destination: ${sfData?.message || 'Service disruption'}`);
+    }
+    if (sfData?.errors && typeof sfData.errors === 'object') {
+      const errList = Object.values(sfData.errors).flat().map((v) => String(v || '').trim()).filter(Boolean);
+      if (errList.length > 0) throw new Error(errList.join(' '));
+    }
+    throw new Error(sfData?.message || 'Failed to create Steadfast consignment');
+  }
+  return {
+    ...(sfData.consignment || {}),
+    service_alert: sfData.service_alert || null,
+  };
+}
+
 // POST book order with Steadfast Courier
 router.post('/:id/send-steadfast', async (req, res) => {
   const orderId = req.params.id;
   const connection = await pool.getConnection();
 
   try {
-    const sf = getSteadfastConfig();
     await connection.beginTransaction();
     const order = await fetchOrder(connection, orderId);
     if (String(order.delivery_status || '').trim().toLowerCase() === 'delivered') {
       await connection.rollback();
       return res.status(400).json({ error: 'Order is delivered and cannot be booked to Steadfast.' });
     }
-    const shipping = parseShippingJson(order.shipping_address);
 
-    const payload = {
-      invoice: sanitizeSteadfastText(String(order.code || order.id), 100),
-      recipient_name: sanitizeSteadfastText(shipping.name || 'Customer', 100),
-      recipient_phone: sanitizeSteadfastText(shipping.phone || '01700000000', 40),
-      recipient_address: sanitizeSteadfastText(shipping.address || 'Dhaka, Bangladesh', 490),
-      cod_amount: order.payment_status === 'paid' ? 0 : Number(order.grand_total) || 0,
-      note: sanitizeSteadfastText(order.order_note || '', 480),
-    };
-
-    const sfRes = await fetch(`${sf.baseUrl}/create_order`, {
-      method: 'POST',
-      headers: {
-        'Api-Key': sf.apiKey,
-        'Secret-Key': sf.secretKey,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(payload),
-    });
-    const sfData: any = await sfRes.json();
-    if (!sfRes.ok || sfData?.status !== 200) {
-      throw new Error(sfData?.message || 'Failed to create Steadfast consignment');
-    }
-
-    const consignment = sfData.consignment || {};
+    const consignment = await createSteadfastOrderBackend(order);
     const now = getCurrentDateTime();
-    const newDatesJson = mergeDeliveryHistory(order.delivery_status_update_datetime, { confirmed: now });
+    const newDatesJson = mergeDeliveryHistory(order.delivery_status_update_datetime, { confirmed: now, courier_booked: now });
 
     await updateDatabase(connection, order.id, {
       steadfast_consignment_id: String(consignment.consignment_id || ''),
@@ -1190,6 +1547,14 @@ router.post('/:id/send-steadfast', async (req, res) => {
     await connection.commit();
     const verifiedOrder = await verifyDatabase(connection, order.id);
 
+    stampLatestExchangeCourierBooking(order.id, {
+      provider: 'steadfast',
+      consignmentId: String(consignment.consignment_id || ''),
+      trackingCode: String(consignment.tracking_code || ''),
+      status: String(consignment.status || 'in_review'),
+      deliveryFee: 0,
+    });
+
     const db = getDb();
     db.prepare('INSERT INTO pathao_api_logs (action, status, details) VALUES (?, ?, ?)').run(
       'SEND_STEADFAST',
@@ -1197,7 +1562,7 @@ router.post('/:id/send-steadfast', async (req, res) => {
       `Order #${order.code} -> CID: ${consignment.consignment_id}`
     );
 
-    res.json({ success: true, consignment, order: verifiedOrder });
+    res.json({ success: true, consignment, service_alert: consignment.service_alert || null, order: verifiedOrder });
   } catch (err: any) {
     if (connection) await connection.rollback();
     const db = getDb();
@@ -1209,6 +1574,45 @@ router.post('/:id/send-steadfast', async (req, res) => {
     res.status(500).json({ error: err.message });
   } finally {
     if (connection) connection.release();
+  }
+});
+
+// GET Steadfast parcel tracking timeline by invoice
+router.get('/:id/steadfast-trackings', async (req, res) => {
+  try {
+    const sf = getSteadfastConfig();
+    const order = await fetchOrder(pool, req.params.id);
+    const invoice = String(req.query.invoice || order.code || order.id).trim();
+    const sfRes = await fetch(`${sf.baseUrl}/trackings_by_invoice/${encodeURIComponent(invoice)}`, {
+      method: 'GET',
+      headers: {
+        'Api-Key': sf.apiKey,
+        'Secret-Key': sf.secretKey,
+        'Content-Type': 'application/json',
+      },
+    });
+    const rawText = await sfRes.text();
+    let data: any = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      data = { message: rawText };
+    }
+    if (!sfRes.ok || data?.status === 401 || data?.status === 403 || !data || typeof data.tracking === 'undefined') {
+      const msg = String(data?.message || rawText || 'Tracking timeline not found for this invoice.');
+      return res.status(sfRes.status >= 400 ? sfRes.status : 404).json({
+        error: msg.includes('Unauthorized')
+          ? `Steadfast tracking unavailable for invoice ${invoice} (booked outside this API key or invoice mismatch).`
+          : msg,
+      });
+    }
+    res.json({
+      success: true,
+      invoice,
+      tracking: Array.isArray(data?.tracking) ? data.tracking : [],
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
   }
 });
 
@@ -1308,7 +1712,8 @@ router.post('/:id/steadfast-consignment', async (req, res) => {
   try {
     await connection.beginTransaction();
     const order = await fetchOrder(connection, orderId);
-    const newDatesJson = mergeDeliveryHistory(order.delivery_status_update_datetime, { confirmed: getCurrentDateTime() });
+    const now = getCurrentDateTime();
+    const newDatesJson = mergeDeliveryHistory(order.delivery_status_update_datetime, { confirmed: now, courier_booked: now });
     await updateDatabase(connection, order.id, {
       steadfast_consignment_id: consignmentId,
       shipping_method: 'steadfast',
@@ -1334,11 +1739,13 @@ router.post('/:id/sync-steadfast', async (req, res) => {
   try {
     const order = await fetchOrder(connection, orderId);
     const live = await fetchSteadfastLiveStatus(order, req.body.consignment_id, req.body.tracking_code);
+    const requiresPartialResolution = isSteadfastPartialReturnStatus(live.rawStatus);
 
-    if (previewOnly) {
+    if (previewOnly || (requiresPartialResolution && req.body.auto_commit !== true)) {
       return res.json({
         success: true,
         preview_only: true,
+        requires_partial_resolution: requiresPartialResolution,
         live_status: live.rawStatus,
         mapped: live.mapped,
         consignment_id: live.consignmentId,
@@ -1382,6 +1789,226 @@ router.put('/:id/steadfast-status', async (req, res) => {
     }
 
     const restoreStock = req.body.restore_stock === true;
+    const partialResolution = req.body.partial_resolution;
+
+    if (isSteadfastPartialReturnStatus(rawStatus) && partialResolution && typeof partialResolution === 'object') {
+      const [existingRows]: any = await connection.query(
+        `SELECT od.*, p.name AS product_name
+         FROM \`order_details\` od
+         LEFT JOIN \`products\` p ON p.id = od.product_id
+         WHERE od.order_id = ?
+         ORDER BY od.id ASC`,
+        [order.id]
+      );
+
+      const keptByDetailId = new Map<number, number>();
+      const rawItems = Array.isArray(partialResolution.items) ? partialResolution.items : [];
+      for (const item of rawItems) {
+        if (item?.order_detail_id !== undefined) {
+          keptByDetailId.set(Number(item.order_detail_id), Math.max(0, Math.floor(Number(item.kept_qty) || 0)));
+        }
+      }
+
+      const resolvedKeptRows = existingRows
+        .map((r: any) => {
+          const origQty = Math.max(1, Number(r.quantity) || 1);
+          const requestedKept = keptByDetailId.has(Number(r.id)) ? keptByDetailId.get(Number(r.id))! : 0;
+          const keptQty = Math.min(origQty, Math.max(0, requestedKept));
+          return { row: r, origQty, keptQty };
+        })
+        .filter((x: any) => x.keptQty > 0);
+
+      const totalKeptQty = resolvedKeptRows.reduce((sum: number, x: any) => sum + x.keptQty, 0);
+      const isPartialDelivery = partialResolution.mode !== 'return_all' && totalKeptQty > 0;
+      const previousShippingTotal = existingRows.reduce((sum: number, r: any) => sum + (Number(r.shipping_cost) || 0), 0);
+      const hasDeliveryChargeOverride =
+        partialResolution.delivery_charge !== undefined &&
+        partialResolution.delivery_charge !== null &&
+        String(partialResolution.delivery_charge).trim() !== '';
+      const deliveryCharge = hasDeliveryChargeOverride
+        ? Math.max(0, Number(partialResolution.delivery_charge) || 0)
+        : previousShippingTotal;
+
+      const db = getDb();
+      const now = getCurrentDateTime();
+
+      if (isPartialDelivery) {
+        const alreadyRestored = Boolean(
+          db
+            .prepare("SELECT id FROM order_stock_events WHERE order_id = ? AND event_type IN ('restored', 'partial_restored')")
+            .get(String(order.id))
+        );
+
+        const keptIncomingPayload = resolvedKeptRows.map((x: any, idx: number) => {
+          const r = x.row;
+          const unitPrice = (Number(r.price) || 0) / x.origQty;
+          const lineTotal = Math.round(unitPrice * x.keptQty * 100) / 100;
+          const tax = Math.round(((Number(r.tax) || 0) / x.origQty) * x.keptQty * 100) / 100;
+          const couponDiscount = Math.round(((Number(r.coupon_discount) || 0) / x.origQty) * x.keptQty * 100) / 100;
+          return {
+            order_detail_id: Number(r.id),
+            product_id: Number(r.product_id),
+            product_name: r.product_name || `Product #${r.product_id}`,
+            variation: r.variation || '',
+            quantity: x.keptQty,
+            price: unitPrice,
+            line_total: lineTotal,
+            tax,
+            coupon_discount: couponDiscount,
+            shipping_cost: idx === 0 ? deliveryCharge : 0,
+          };
+        });
+
+        let stockAdjustments: any[] = [];
+        if (!alreadyRestored && restoreStock) {
+          stockAdjustments = await applyOrderLineItemStockDeltas(connection, existingRows, keptIncomingPayload, now);
+        }
+
+        const keptIds = new Set(keptIncomingPayload.map((k: any) => k.order_detail_id));
+        const markPaid = Boolean(partialResolution.mark_paid);
+        const targetPaymentStatus = markPaid ? 'paid' : order.payment_status || 'unpaid';
+
+        for (const r of existingRows) {
+          if (!keptIds.has(Number(r.id))) {
+            await connection.query('DELETE FROM `order_details` WHERE `id` = ? AND `order_id` = ?', [r.id, order.id]);
+          }
+        }
+
+        let newGrossTotal = 0;
+        let keptItemCouponTotal = 0;
+        for (const k of keptIncomingPayload) {
+          newGrossTotal += k.line_total + k.shipping_cost + k.tax;
+          keptItemCouponTotal += k.coupon_discount;
+          await connection.query(
+            `UPDATE \`order_details\`
+             SET \`price\` = ?, \`shipping_cost\` = ?, \`tax\` = ?, \`coupon_discount\` = ?, \`quantity\` = ?, \`delivery_status\` = 'delivered', \`payment_status\` = ?, \`updated_at\` = ?
+             WHERE \`id\` = ? AND \`order_id\` = ?`,
+            [
+              k.line_total,
+              k.shipping_cost,
+              k.tax,
+              k.coupon_discount,
+              k.quantity,
+              targetPaymentStatus,
+              now,
+              k.order_detail_id,
+              order.id,
+            ]
+          );
+        }
+
+        const existingItemCouponTotal = existingRows.reduce((s: number, r: any) => s + (Number(r.coupon_discount) || 0), 0);
+        const orderCoupon = Number(order.coupon_discount) || 0;
+        const effectiveDiscount =
+          existingItemCouponTotal > 0
+            ? keptItemCouponTotal
+            : orderCoupon;
+        const newGrandTotal = Math.max(0, Math.round((newGrossTotal - effectiveDiscount) * 100) / 100);
+
+        const newDatesJson = mergeDeliveryHistory(order.delivery_status_update_datetime, { delivered: now });
+        const orderUpdates: Record<string, any> = {
+          steadfast_consignment_id: cid || order.steadfast_consignment_id,
+          steadfast_tracking_code: tracking || order.steadfast_tracking_code,
+          steadfast_status: 'Partial Delivered',
+          shipping_method: 'steadfast',
+          delivery_status: 'delivered',
+          grand_total: newGrandTotal,
+          delivery_status_update_datetime: newDatesJson,
+        };
+        if (markPaid) {
+          orderUpdates.payment_status = 'paid';
+        }
+        if (!order.delivered_date || order.delivered_date === 'null') {
+          orderUpdates.delivered_date = now;
+        }
+        await updateDatabase(connection, order.id, orderUpdates);
+        await connection.commit();
+
+        const restoredItems = stockAdjustments
+          .filter((a: any) => Number(a.delta) > 0)
+          .map((a: any) => ({ product_id: a.product_id, qty: a.delta, variation: a.variation }));
+        if (restoredItems.length > 0) {
+          recordStockRestoredEvent(
+            order.id,
+            restoredItems,
+            `Steadfast partial delivery (${rawStatus}) restored returned items to stock.`,
+            'partial_restored'
+          );
+        }
+
+        db.prepare(
+          `INSERT INTO order_item_edit_history (order_id, action, old_items_json, new_items_json, old_total, new_total, edited_by)
+           VALUES (?, 'partial_delivery_return', ?, ?, ?, ?, ?)`
+        ).run(
+          String(order.id),
+          JSON.stringify(existingRows),
+          JSON.stringify(keptIncomingPayload),
+          Number(order.grand_total) || 0,
+          newGrandTotal,
+          'admin'
+        );
+
+        const verifiedOrder = await verifyDatabase(connection, order.id);
+        return res.json({
+          success: true,
+          partial_resolution_mode: 'partial',
+          order: verifiedOrder,
+          mapped: { delivery_status: 'delivered', steadfast_status: 'Partial Delivered', ...(markPaid ? { payment_status: 'paid' } : {}) },
+          updated_dates: JSON.parse(newDatesJson),
+          stock_restored: restoredItems.length > 0,
+          already_restored: alreadyRestored,
+          restored_items: restoredItems,
+        });
+      }
+
+      // Return-all with delivery charge only: keep all products in MySQL order_details untouched, only update statuses + restore stock + save delivery charge
+      const { mapped, newDatesJson } = await commitSteadfastStatusUpdate(connection, order, rawStatus, cid, tracking);
+      let stockResult = { restored: false, alreadyRestored: false, restoredItems: [] as { product_id: number; qty: number }[] };
+      if (restoreStock) {
+        stockResult = await restoreOrderStockIfNeeded(connection, order.id);
+      }
+      await connection.commit();
+
+      if (stockResult.restored) {
+        recordStockRestoredEvent(
+          order.id,
+          stockResult.restoredItems,
+          `Steadfast return-all with delivery charge (${mapped.steadfast_status}) restored stock.`
+        );
+      }
+
+      if (hasDeliveryChargeOverride) {
+        const existingExp = db.prepare('SELECT * FROM order_expenses WHERE order_id = ?').get(String(order.id)) as any;
+        db.prepare(`
+          INSERT INTO order_expenses (order_id, courier_provider, delivery_fee, return_fee, packaging_cost, other_cost, is_return_loss, updated_at)
+          VALUES (?, 'steadfast', ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
+          ON CONFLICT(order_id) DO UPDATE SET
+            courier_provider = 'steadfast',
+            delivery_fee = excluded.delivery_fee,
+            is_return_loss = 1,
+            updated_at = CURRENT_TIMESTAMP
+        `).run(
+          String(order.id),
+          deliveryCharge,
+          Number(existingExp?.return_fee) || 0,
+          Number(existingExp?.packaging_cost) || 0,
+          Number(existingExp?.other_cost) || 0
+        );
+      }
+
+      const verifiedOrder = await verifyDatabase(connection, order.id);
+      return res.json({
+        success: true,
+        partial_resolution_mode: 'return_all',
+        order: verifiedOrder,
+        mapped,
+        updated_dates: JSON.parse(newDatesJson),
+        stock_restored: stockResult.restored,
+        already_restored: stockResult.alreadyRestored,
+        restored_items: stockResult.restoredItems,
+      });
+    }
+
     const { mapped, newDatesJson } = await commitSteadfastStatusUpdate(connection, order, rawStatus, cid, tracking);
 
     let stockResult = { restored: false, alreadyRestored: false, restoredItems: [] as { product_id: number; qty: number }[] };
@@ -1421,15 +2048,22 @@ router.get('/:id/expenses', async (req, res) => {
     const db = getDb();
     const row = db.prepare('SELECT * FROM order_expenses WHERE order_id = ?').get(String(order.id)) as any;
     const def = db.prepare("SELECT default_packaging_cost FROM courier_configs WHERE provider = 'defaults'").get() as any;
+    const [shipRows]: any = await pool.query(
+      'SELECT COALESCE(SUM(shipping_cost), 0) AS shipping_total FROM `order_details` WHERE `order_id` = ?',
+      [order.id]
+    );
+    const shippingTotal = Number(shipRows?.[0]?.shipping_total) || 0;
+    const fallbackDeliveryFee = Number(order.pathao_delivery_fee) > 0 ? Number(order.pathao_delivery_fee) : shippingTotal;
 
     res.json({
       success: true,
+      order_shipping_cost: shippingTotal,
       expense: row || {
         order_id: String(order.id),
         courier_provider: order.shipping_method || (order.pathao_consignment_id ? 'pathao' : order.steadfast_consignment_id ? 'steadfast' : 'manual'),
-        delivery_fee: Number(order.pathao_delivery_fee) || 0,
+        delivery_fee: fallbackDeliveryFee,
         return_fee: 0,
-        packaging_cost: Number(def?.default_packaging_cost ?? 15),
+        packaging_cost: Number(def?.default_packaging_cost ?? 0),
         other_cost: 0,
         is_return_loss: ['cancelled', 'cancel'].includes(String(order.delivery_status).toLowerCase()) ? 1 : 0,
       },
@@ -1447,7 +2081,7 @@ router.put('/:id/expenses', async (req, res) => {
       courier_provider = order.shipping_method || 'manual',
       delivery_fee = 0,
       return_fee = 0,
-      packaging_cost = 15,
+      packaging_cost = 0,
       other_cost = 0,
       is_return_loss = 0,
     } = req.body;
@@ -1477,6 +2111,798 @@ router.put('/:id/expenses', async (req, res) => {
     res.json({ success: true, expense: saved });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+function parseJsonSafe<T>(raw: any, fallback: T): T {
+  try {
+    if (typeof raw === 'string' && raw.trim()) return JSON.parse(raw);
+    if (Array.isArray(raw) || (raw && typeof raw === 'object')) return raw as T;
+  } catch {
+    // ignore parse failure
+  }
+  return fallback;
+}
+
+function stampLatestExchangeCourierBooking(
+  orderId: number | string,
+  info: { provider: string; consignmentId: string; trackingCode?: string; status: string; deliveryFee?: number }
+) {
+  try {
+    const db = getDb();
+    const latestUnbooked = db
+      .prepare("SELECT id FROM order_exchanges WHERE order_id = ? AND (courier_consignment_id IS NULL OR courier_consignment_id = '') ORDER BY id DESC LIMIT 1")
+      .get(String(orderId)) as any;
+    if (latestUnbooked?.id) {
+      db.prepare(
+        `UPDATE order_exchanges
+         SET courier_provider = ?,
+             courier_consignment_id = ?,
+             courier_tracking_code = ?,
+             courier_status = ?,
+             courier_delivery_fee = ?,
+             courier_booked_at = CURRENT_TIMESTAMP
+         WHERE id = ?`
+      ).run(
+        info.provider,
+        info.consignmentId,
+        info.trackingCode || '',
+        info.status,
+        Number(info.deliveryFee) || 0,
+        latestUnbooked.id
+      );
+    }
+  } catch {
+    // Non-fatal SQLite stamp error
+  }
+}
+
+async function applyOrderLineItemStockDeltas(
+  connection: any,
+  oldRows: any[],
+  incomingItems: any[],
+  stockNow: string
+) {
+  const oldVariantQty = new Map<string, { product_id: number; product_name: string; variant: string; qty: number }>();
+  const oldProductQty = new Map<number, number>();
+  for (const row of oldRows) {
+    const pid = Number(row.product_id);
+    const variantName = String(row.variation || '').trim();
+    const vKey = `${pid}::${variantName.toLowerCase()}`;
+    const qty = Number(row.quantity) || 0;
+    oldProductQty.set(pid, (oldProductQty.get(pid) || 0) + qty);
+    const cur = oldVariantQty.get(vKey);
+    if (cur) cur.qty += qty;
+    else oldVariantQty.set(vKey, { product_id: pid, product_name: String(row.product_name || `Product #${pid}`), variant: variantName, qty });
+  }
+
+  const newVariantQty = new Map<string, { product_id: number; product_name: string; variant: string; qty: number }>();
+  const newProductQty = new Map<number, number>();
+  for (const item of incomingItems) {
+    const pid = Number(item.product_id);
+    const variantName = String(item.variation ?? item.variant ?? '').trim();
+    const vKey = `${pid}::${variantName.toLowerCase()}`;
+    const qty = Math.max(1, Number(item.quantity) || 1);
+    newProductQty.set(pid, (newProductQty.get(pid) || 0) + qty);
+    const cur = newVariantQty.get(vKey);
+    if (cur) cur.qty += qty;
+    else newVariantQty.set(vKey, { product_id: pid, product_name: String(item.product_name || `Product #${pid}`), variant: variantName, qty });
+  }
+
+  const adjustments: {
+    product_id: number;
+    product_name: string;
+    variation: string;
+    old_qty: number;
+    new_qty: number;
+    delta: number;
+    direction: 'increased' | 'decreased';
+  }[] = [];
+
+  const allVariantKeys = new Set([...oldVariantQty.keys(), ...newVariantQty.keys()]);
+  // Validate stock sufficiency before deducting when any variant increases in quantity
+  for (const vKey of allVariantKeys) {
+    const oldEntry = oldVariantQty.get(vKey);
+    const newEntry = newVariantQty.get(vKey);
+    const oldQ = oldEntry?.qty || 0;
+    const newQ = newEntry?.qty || 0;
+    const needed = newQ - oldQ;
+    if (needed > 0 && newEntry) {
+      const [stockRows]: any = await connection.query(
+        'SELECT `qty` FROM `product_stocks` WHERE `product_id` = ? AND LOWER(TRIM(`variant`)) = LOWER(TRIM(?)) LIMIT 1',
+        [newEntry.product_id, newEntry.variant]
+      );
+      let availableQty: number | null = null;
+      if (stockRows && stockRows.length > 0) {
+        availableQty = Number(stockRows[0].qty) || 0;
+      } else {
+        const [cntRows]: any = await connection.query(
+          'SELECT COUNT(*) AS cnt FROM `product_stocks` WHERE `product_id` = ?',
+          [newEntry.product_id]
+        );
+        if (Number(cntRows?.[0]?.cnt || 0) === 0) {
+          const [prodRows]: any = await connection.query(
+            'SELECT `current_stock` FROM `products` WHERE `id` = ? LIMIT 1',
+            [newEntry.product_id]
+          );
+          availableQty = Number(prodRows?.[0]?.current_stock) || 0;
+        } else {
+          availableQty = 0;
+        }
+      }
+      if (availableQty < needed) {
+        throw new Error(
+          `Insufficient stock for ${newEntry.product_name} (${newEntry.variant || 'Standard'}). Available: ${availableQty}, needed: ${needed}.`
+        );
+      }
+    }
+  }
+
+  for (const vKey of allVariantKeys) {
+    const oldEntry = oldVariantQty.get(vKey);
+    const newEntry = newVariantQty.get(vKey);
+    const oldQ = oldEntry?.qty || 0;
+    const newQ = newEntry?.qty || 0;
+    const delta = oldQ - newQ;
+    if (delta !== 0) {
+      const ref = newEntry || oldEntry!;
+      await adjustProductStockVariant(connection, ref.product_id, ref.variant, delta, stockNow);
+      adjustments.push({
+        product_id: ref.product_id,
+        product_name: ref.product_name,
+        variation: ref.variant || 'Standard',
+        old_qty: oldQ,
+        new_qty: newQ,
+        delta,
+        direction: delta > 0 ? 'increased' : 'decreased',
+      });
+    }
+  }
+
+  const allProductIds = new Set([...oldProductQty.keys(), ...newProductQty.keys()]);
+  for (const pid of allProductIds) {
+    const [sumRows]: any = await connection.query(
+      'SELECT COUNT(*) AS cnt, COALESCE(SUM(`qty`), 0) AS total_qty FROM `product_stocks` WHERE `product_id` = ?',
+      [pid]
+    );
+    const hasStockRows = Number(sumRows?.[0]?.cnt || 0) > 0;
+    if (hasStockRows) {
+      await connection.query(
+        'UPDATE `products` SET `current_stock` = ?, `updated_at` = ? WHERE `id` = ?',
+        [Number(sumRows?.[0]?.total_qty || 0), stockNow, pid]
+      );
+    } else {
+      const pDelta = (oldProductQty.get(pid) || 0) - (newProductQty.get(pid) || 0);
+      if (pDelta !== 0) {
+        await connection.query(
+          'UPDATE `products` SET `current_stock` = GREATEST(0, `current_stock` + ?), `updated_at` = ? WHERE `id` = ?',
+          [pDelta, stockNow, pid]
+        );
+      }
+    }
+  }
+
+  return adjustments;
+}
+
+// GET exchange history for an order from SQLite
+router.get('/:id/exchanges', async (req, res) => {
+  try {
+    const order = await fetchOrder(pool, req.params.id);
+    const db = getDb();
+    const rows = db
+      .prepare('SELECT * FROM order_exchanges WHERE order_id = ? ORDER BY id DESC')
+      .all(String(order.id)) as any[];
+
+    const exchanges = rows.map((r) => ({
+      ...r,
+      previous_items: parseJsonSafe(r.previous_items_json, []),
+      new_items: parseJsonSafe(r.new_items_json, []),
+      stock_adjustments: parseJsonSafe(r.stock_adjustments_json, []),
+    }));
+
+    res.json({ success: true, order_id: order.id, exchanges });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST perform an order exchange (swap products / update qty, adjust discount, sync MySQL stock & save full audit in SQLite)
+router.post('/:id/exchange', async (req, res) => {
+  const orderId = req.params.id;
+  const incomingItems = Array.isArray(req.body?.items) ? req.body.items : [];
+  if (incomingItems.length === 0) {
+    return res.status(400).json({ error: 'Exchange order must contain at least one product.' });
+  }
+
+  const exchangeNote = String(req.body?.exchange_note || '').trim();
+  const connection = await pool.getConnection();
+
+  try {
+    await connection.beginTransaction();
+    const order = await fetchOrder(connection, orderId);
+
+    // Fetch rich previous items BEFORE exchange
+    const [existingRows]: any = await connection.query(
+      `SELECT od.*, p.name AS product_name, p.barcode AS product_barcode, u.file_name AS thumbnail_file_name
+       FROM \`order_details\` od
+       LEFT JOIN \`products\` p ON p.id = od.product_id
+       LEFT JOIN \`uploads\` u ON u.id = COALESCE(NULLIF(p.thumbnail_img, ''), SUBSTRING_INDEX(p.photos, ',', 1))
+       WHERE od.order_id = ?
+       ORDER BY od.id ASC`,
+      [order.id]
+    );
+
+    const allPids = Array.from(
+      new Set([
+        ...existingRows.map((r: any) => Number(r.product_id)).filter(Boolean),
+        ...incomingItems.map((it: any) => Number(it.product_id)).filter(Boolean),
+      ])
+    );
+
+    const productMetaById = new Map<number, { name: string; sku: string; current_stock: number; thumbnail_url: string | null }>();
+    const variantMetaByKey = new Map<string, { sku: string; qty: number; thumbnail_url: string | null }>();
+    const hasVariantStockRowsByPid = new Set<number>();
+    if (allPids.length > 0) {
+      const ph = allPids.map(() => '?').join(',');
+      const [prodRows]: any = await connection.query(
+        `SELECT p.id, p.name, p.barcode, p.current_stock, u.file_name AS thumbnail_file_name
+         FROM \`products\` p
+         LEFT JOIN \`uploads\` u ON u.id = COALESCE(NULLIF(p.thumbnail_img, ''), SUBSTRING_INDEX(p.photos, ',', 1))
+         WHERE p.id IN (${ph})`,
+        allPids
+      );
+      for (const pr of prodRows) {
+        productMetaById.set(Number(pr.id), {
+          name: String(pr.name || `Product #${pr.id}`),
+          sku: String(pr.barcode || ''),
+          current_stock: Number(pr.current_stock) || 0,
+          thumbnail_url: buildUploadUrl(pr.thumbnail_file_name),
+        });
+      }
+
+      const [stockRows]: any = await connection.query(
+        `SELECT ps.product_id, ps.variant, ps.sku, ps.qty, ps_u.file_name AS variant_image_file_name
+         FROM \`product_stocks\` ps
+         LEFT JOIN \`uploads\` ps_u ON ps_u.id = ps.image
+         WHERE ps.product_id IN (${ph})`,
+        allPids
+      );
+      for (const sr of stockRows) {
+        hasVariantStockRowsByPid.add(Number(sr.product_id));
+        const key = `${Number(sr.product_id)}::${String(sr.variant || '').trim().toLowerCase()}`;
+        variantMetaByKey.set(key, {
+          sku: String(sr.sku || '').trim(),
+          qty: Number(sr.qty) || 0,
+          thumbnail_url: sr.variant_image_file_name ? buildUploadUrl(sr.variant_image_file_name) : null,
+        });
+      }
+    }
+
+    const previousItemsSnapshot = existingRows.map((row: any) => {
+      const pid = Number(row.product_id);
+      const qty = Math.max(1, Number(row.quantity) || 1);
+      const lineTotal = Number(row.price) || 0;
+      const vKey = `${pid}::${String(row.variation || '').trim().toLowerCase()}`;
+      const vMeta = variantMetaByKey.get(vKey);
+      const pMeta = productMetaById.get(pid);
+      return {
+        order_detail_id: Number(row.id),
+        product_id: pid,
+        product_name: String(row.product_name || pMeta?.name || `Product #${pid}`),
+        variation: String(row.variation || '').trim() || 'Standard',
+        sku: vMeta?.sku || String(row.product_barcode || pMeta?.sku || ''),
+        thumbnail_url: vMeta?.thumbnail_url || pMeta?.thumbnail_url || buildUploadUrl(row.thumbnail_file_name),
+        unit_price: lineTotal / qty,
+        quantity: qty,
+        line_total: lineTotal,
+        shipping_cost: Number(row.shipping_cost) || 0,
+        tax: Number(row.tax) || 0,
+        coupon_discount: Number(row.coupon_discount) || 0,
+      };
+    });
+
+    const previousSubtotal = existingRows.reduce((sum: number, r: any) => sum + (Number(r.price) || 0), 0);
+    const previousTax = existingRows.reduce((sum: number, r: any) => sum + (Number(r.tax) || 0), 0);
+    const previousShipping = existingRows.reduce((sum: number, r: any) => sum + (Number(r.shipping_cost) || 0), 0);
+    const existingItemCoupons = existingRows.reduce((sum: number, r: any) => sum + (Number(r.coupon_discount) || 0), 0);
+    const orderCoupon = Number(order.coupon_discount) || 0;
+    const previousTotal =
+      order.grand_total !== undefined && order.grand_total !== null
+        ? Number(order.grand_total) || 0
+        : Math.max(0, previousSubtotal + previousTax + previousShipping - (orderCoupon || existingItemCoupons));
+    const impliedDiscount = Math.max(0, previousSubtotal + previousTax + previousShipping - previousTotal);
+    const previousDiscount =
+      orderCoupon > 0 ? orderCoupon : impliedDiscount > 0 ? impliedDiscount : existingItemCoupons;
+
+    const newShippingTotal =
+      req.body?.shipping_cost !== undefined ? Math.max(0, Number(req.body.shipping_cost) || 0) : previousShipping;
+    const newDiscount =
+      req.body?.discount_adjustment !== undefined
+        ? Math.max(0, previousDiscount + (Number(req.body.discount_adjustment) || 0))
+        : req.body?.discount !== undefined
+          ? Math.max(0, Number(req.body.discount) || 0)
+          : previousDiscount;
+
+    const normalizedIncoming = incomingItems.map((item: any, idx: number) => {
+      const pid = Number(item.product_id);
+      const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+      const unitPrice = Math.max(0, Number(item.price) || 0);
+      const lineTotal = unitPrice * qty;
+      const variationStr = String(item.variation ?? item.variant ?? '').trim();
+      const vKey = `${pid}::${variationStr.toLowerCase()}`;
+      const vMeta = variantMetaByKey.get(vKey);
+      const pMeta = productMetaById.get(pid);
+      return {
+        order_detail_id: item.order_detail_id ? Number(item.order_detail_id) : null,
+        product_id: pid,
+        product_name: String(item.product_name || pMeta?.name || `Product #${pid}`),
+        variation: variationStr,
+        sku: vMeta?.sku || String(item.sku || pMeta?.sku || ''),
+        thumbnail_url: vMeta?.thumbnail_url || pMeta?.thumbnail_url || item.thumbnail_url || null,
+        unit_price: unitPrice,
+        quantity: qty,
+        price: unitPrice,
+        line_total: lineTotal,
+        shipping_cost: idx === 0 ? newShippingTotal : 0,
+        tax: idx === 0 ? previousTax : 0,
+        coupon_discount: 0,
+      };
+    });
+
+    // Validate stock availability before applying deductions (new/changed/increased items)
+    const oldQtyByVar = new Map<string, number>();
+    for (const r of existingRows) {
+      const varNorm = String(r.variation || '').trim();
+      const k = `${Number(r.product_id)}::${(varNorm === 'Standard' ? '' : varNorm).toLowerCase()}`;
+      oldQtyByVar.set(k, (oldQtyByVar.get(k) || 0) + (Number(r.quantity) || 0));
+    }
+    const newQtyByVar = new Map<string, { pid: number; product_name: string; variant: string; qty: number }>();
+    for (const it of normalizedIncoming) {
+      const varNorm = it.variation === 'Standard' ? '' : it.variation;
+      const k = `${it.product_id}::${varNorm.toLowerCase()}`;
+      const cur = newQtyByVar.get(k);
+      if (cur) cur.qty += it.quantity;
+      else newQtyByVar.set(k, { pid: it.product_id, product_name: it.product_name, variant: varNorm, qty: it.quantity });
+    }
+    for (const [k, reqEntry] of newQtyByVar.entries()) {
+      const oldQ = oldQtyByVar.get(k) || 0;
+      const neededExtra = reqEntry.qty - oldQ;
+      if (neededExtra > 0) {
+        const availableQty = hasVariantStockRowsByPid.has(reqEntry.pid)
+          ? (variantMetaByKey.get(k)?.qty ?? 0)
+          : (productMetaById.get(reqEntry.pid)?.current_stock ?? 0);
+        if (availableQty < neededExtra) {
+          await connection.rollback();
+          return res.status(400).json({
+            error: `Insufficient stock for ${reqEntry.product_name} (${reqEntry.variant || 'Standard'}). Available stock: ${availableQty}, needed: ${neededExtra}.`,
+          });
+        }
+      }
+    }
+
+    const stockNow = getCurrentDateTime();
+    const stockAdjustments = await applyOrderLineItemStockDeltas(connection, existingRows, normalizedIncoming, stockNow);
+
+    // Sync MySQL order_details cleanly inside transaction
+    const existingById = new Map<number, any>(existingRows.map((r: any) => [Number(r.id), r]));
+    const keptIds = new Set<number>();
+    const now = stockNow;
+
+    for (const item of normalizedIncoming) {
+      if (item.order_detail_id && existingById.has(item.order_detail_id)) {
+        keptIds.add(item.order_detail_id);
+        await connection.query(
+          `UPDATE \`order_details\`
+           SET \`product_id\` = ?, \`variation\` = ?, \`price\` = ?, \`coupon_discount\` = 0, \`tax\` = ?, \`shipping_cost\` = ?, \`quantity\` = ?, \`updated_at\` = ?
+           WHERE \`id\` = ? AND \`order_id\` = ?`,
+          [
+            item.product_id,
+            item.variation && item.variation !== 'Standard' ? item.variation : null,
+            item.line_total,
+            item.tax,
+            item.shipping_cost,
+            item.quantity,
+            now,
+            item.order_detail_id,
+            order.id,
+          ]
+        );
+      } else {
+        await connection.query(
+          `INSERT INTO \`order_details\`
+           (\`order_id\`, \`seller_id\`, \`product_id\`, \`variation\`, \`price\`, \`coupon_discount\`, \`tax\`, \`shipping_cost\`, \`quantity\`, \`payment_status\`, \`delivery_status\`, \`shipping_type\`, \`created_at\`, \`updated_at\`)
+           VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            order.id,
+            order.seller_id || 9,
+            item.product_id,
+            item.variation && item.variation !== 'Standard' ? item.variation : null,
+            item.line_total,
+            item.tax,
+            item.shipping_cost,
+            item.quantity,
+            order.payment_status || 'unpaid',
+            order.delivery_status || 'pending',
+            order.shipping_type || 'home_delivery',
+            now,
+            now,
+          ]
+        );
+      }
+    }
+
+    for (const row of existingRows) {
+      if (!keptIds.has(Number(row.id))) {
+        await connection.query('DELETE FROM `order_details` WHERE `id` = ? AND `order_id` = ?', [row.id, order.id]);
+      }
+    }
+
+    const newSubtotal = normalizedIncoming.reduce((sum, it) => sum + it.line_total, 0);
+    const newGrandTotal = Math.max(0, newSubtotal + newShippingTotal + previousTax - newDiscount);
+    const extraPayable = Math.max(0, newGrandTotal - previousTotal);
+    const rawCollected = Math.max(0, Number(req.body?.extra_collected) || 0);
+    const isPaidOrder = String(order.payment_status || '').trim().toLowerCase() === 'paid';
+    const maxCollectible = isPaidOrder ? extraPayable : newGrandTotal;
+    const extraCollected = Math.min(maxCollectible, rawCollected);
+    const extraPaymentMethod =
+      extraCollected > 0 ? String(req.body?.extra_payment_method || 'cash').trim().slice(0, 40) : '';
+    const extraCollectedAt = extraCollected > 0 ? getCurrentDateTime() : null;
+    const paymentStatusSnapshot = String(order.payment_status || 'unpaid').trim().toLowerCase();
+
+    await updateDatabase(connection, order.id, {
+      coupon_discount: newDiscount,
+      grand_total: newGrandTotal,
+    });
+
+    await connection.commit();
+
+    // Persist full exchange snapshot + audit log in SQLite
+    const parsedShip = parseShippingJson(order.shipping_address);
+    const db = getDb();
+    const newItemsSnapshot = normalizedIncoming.map((it) => ({
+      product_id: it.product_id,
+      product_name: it.product_name,
+      variation: it.variation || 'Standard',
+      sku: it.sku,
+      thumbnail_url: it.thumbnail_url,
+      unit_price: it.unit_price,
+      quantity: it.quantity,
+      line_total: it.line_total,
+      shipping_cost: it.shipping_cost,
+      tax: it.tax,
+      coupon_discount: 0,
+    }));
+
+    const info = db
+      .prepare(
+        `INSERT INTO order_exchanges (
+          order_id, order_code, customer_name, customer_phone,
+          previous_items_json, new_items_json, stock_adjustments_json,
+          previous_subtotal, new_subtotal, previous_discount, new_discount,
+          shipping_cost, previous_total, new_total,
+          extra_payable, extra_collected, extra_payment_method, extra_collected_at, payment_status_snapshot,
+          exchange_note, created_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        String(order.id),
+        String(order.code || order.id),
+        parsedShip.name || '',
+        parsedShip.phone || '',
+        JSON.stringify(previousItemsSnapshot),
+        JSON.stringify(newItemsSnapshot),
+        JSON.stringify(stockAdjustments),
+        previousSubtotal,
+        newSubtotal,
+        previousDiscount,
+        newDiscount,
+        newShippingTotal,
+        previousTotal,
+        newGrandTotal,
+        extraPayable,
+        extraCollected,
+        extraPaymentMethod,
+        extraCollectedAt,
+        paymentStatusSnapshot,
+        exchangeNote,
+        'admin'
+      );
+
+    db.prepare(
+      `INSERT INTO order_item_edit_history (order_id, action, old_items_json, new_items_json, old_total, new_total, edited_by)
+       VALUES (?, 'exchange', ?, ?, ?, ?, ?)`
+    ).run(
+      String(order.id),
+      JSON.stringify(previousItemsSnapshot),
+      JSON.stringify(newItemsSnapshot),
+      previousTotal,
+      newGrandTotal,
+      'admin'
+    );
+
+    if (extraCollected > 0) {
+      db.prepare(
+        `INSERT INTO order_payments (order_id, order_code, amount, payment_method, payment_date, note, source, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, 'exchange', 'admin')`
+      ).run(
+        String(order.id),
+        String(order.code || order.id),
+        extraCollected,
+        extraPaymentMethod || 'cash',
+        getLocalDateString(),
+        exchangeNote ? `Exchange extra payment: ${exchangeNote}` : 'Exchange extra payment collected'
+      );
+    }
+
+    const savedExchangeRow = db.prepare('SELECT * FROM order_exchanges WHERE id = ?').get(info.lastInsertRowid) as any;
+    const verifiedOrder = await verifyDatabase(connection, order.id);
+
+    res.json({
+      success: true,
+      order: verifiedOrder,
+      exchange: {
+        ...savedExchangeRow,
+        previous_items: previousItemsSnapshot,
+        new_items: newItemsSnapshot,
+        stock_adjustments: stockAdjustments,
+      },
+      stock_adjustments: stockAdjustments,
+    });
+  } catch (err: any) {
+    if (connection) await connection.rollback();
+    console.error('Order Exchange Error:', err);
+    res.status(500).json({ error: err.message });
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
+// POST book a courier parcel specifically for an Exchange record (even if original order was already delivered/booked)
+router.post('/:id/exchanges/:exchangeId/send-courier', async (req, res) => {
+  const orderId = req.params.id;
+  const exchangeId = Number(req.params.exchangeId);
+  const provider = String(req.body?.provider || '').trim().toLowerCase();
+  const storeIdOverride = req.body?.store_id;
+  const codOverride = req.body?.cod_amount !== undefined ? Math.max(0, Number(req.body.cod_amount) || 0) : undefined;
+
+  if (!['pathao', 'steadfast'].includes(provider)) {
+    return res.status(400).json({ error: 'Provider must be either pathao or steadfast.' });
+  }
+  if (!exchangeId) {
+    return res.status(400).json({ error: 'Invalid exchange ID.' });
+  }
+
+  const connection = await pool.getConnection();
+  try {
+    const order = await fetchOrder(connection, orderId);
+    const db = getDb();
+    const ex = db
+      .prepare('SELECT * FROM order_exchanges WHERE id = ? AND order_id = ?')
+      .get(exchangeId, String(order.id)) as any;
+    if (!ex) {
+      return res.status(404).json({ error: 'Exchange record not found for this order.' });
+    }
+
+    const alreadyHasOrderBooking = Boolean(
+      order.pathao_consignment_id || order.steadfast_consignment_id || order.steadfast_tracking_code
+    );
+    const uniqueRef = alreadyHasOrderBooking ? `${order.code || order.id}-EX${ex.id}` : String(order.code || order.id);
+    const resolvedCodAmount =
+      codOverride !== undefined ? codOverride : computeDefaultOrderCodAmount(order, ex);
+    const exchangeNoteText = [ex.exchange_note ? `Exchange: ${ex.exchange_note}` : 'Exchange Order', order.order_note || '']
+      .filter(Boolean)
+      .join(' | ');
+
+    let bookedProvider = provider;
+    let consignmentId = '';
+    let trackingCode = '';
+    let courierStatus = '';
+    let deliveryFee = 0;
+
+    if (provider === 'pathao') {
+      const pathaoData = await createPathaoOrderBackend(order, storeIdOverride, {
+        merchantOrderId: uniqueRef,
+        amountToCollect: resolvedCodAmount,
+        specialInstruction: exchangeNoteText,
+      });
+      consignmentId = String(pathaoData.consignment_id || '');
+      courierStatus = String(pathaoData.order_status || 'Pending');
+      deliveryFee = Number(pathaoData.delivery_fee) || 0;
+    } else {
+      const consignment = await createSteadfastOrderBackend(order, {
+        invoice: uniqueRef,
+        codAmount: resolvedCodAmount,
+        note: exchangeNoteText,
+        exchange: true,
+      });
+      consignmentId = String(consignment.consignment_id || '');
+      trackingCode = String(consignment.tracking_code || '');
+      courierStatus = String(consignment.status || 'in_review');
+    }
+
+    // Only write MySQL orders courier columns if the order itself was not previously booked;
+    // otherwise keep original delivered consignment intact and save the exchange parcel in SQLite.
+    if (!alreadyHasOrderBooking && consignmentId) {
+      const now = getCurrentDateTime();
+      const newDatesJson = mergeDeliveryHistory(order.delivery_status_update_datetime, { confirmed: now });
+      if (provider === 'pathao') {
+        await updateDatabase(connection, order.id, {
+          pathao_consignment_id: consignmentId,
+          shipping_method: 'pathao',
+          delivery_status: 'confirmed',
+          pathao_status: courierStatus,
+          pathao_delivery_fee: deliveryFee,
+          delivery_status_update_datetime: newDatesJson,
+        });
+      } else {
+        await updateDatabase(connection, order.id, {
+          steadfast_consignment_id: consignmentId,
+          steadfast_tracking_code: trackingCode,
+          steadfast_status: courierStatus,
+          shipping_method: 'steadfast',
+          delivery_status: 'confirmed',
+          delivery_status_update_datetime: newDatesJson,
+        });
+      }
+      await connection.query(
+        "UPDATE `order_details` SET `delivery_status` = 'confirmed', `updated_at` = ? WHERE `order_id` = ?",
+        [now, order.id]
+      );
+    }
+
+    db.prepare(
+      `UPDATE order_exchanges
+       SET courier_provider = ?,
+           courier_consignment_id = ?,
+           courier_tracking_code = ?,
+           courier_status = ?,
+           courier_delivery_fee = ?,
+           courier_booked_at = CURRENT_TIMESTAMP
+       WHERE id = ?`
+    ).run(bookedProvider, consignmentId, trackingCode, courierStatus, deliveryFee, ex.id);
+
+    db.prepare('INSERT INTO pathao_api_logs (action, status, details) VALUES (?, ?, ?)').run(
+      provider === 'pathao' ? 'SEND_PATHAO_EXCHANGE' : 'SEND_STEADFAST_EXCHANGE',
+      'SUCCESS',
+      `Order #${order.code} Exchange #${ex.id} (${uniqueRef}) -> CID: ${consignmentId}`
+    );
+
+    const updatedEx = db.prepare('SELECT * FROM order_exchanges WHERE id = ?').get(ex.id) as any;
+    const verifiedOrder = await verifyDatabase(connection, order.id);
+
+    res.json({
+      success: true,
+      consignment_id: consignmentId,
+      tracking_code: trackingCode,
+      exchange: {
+        ...updatedEx,
+        previous_items: parseJsonSafe(updatedEx.previous_items_json, []),
+        new_items: parseJsonSafe(updatedEx.new_items_json, []),
+        stock_adjustments: parseJsonSafe(updatedEx.stock_adjustments_json, []),
+      },
+      order: verifiedOrder,
+    });
+  } catch (err: any) {
+    try {
+      getDb()
+        .prepare('INSERT INTO pathao_api_logs (action, status, details) VALUES (?, ?, ?)')
+        .run(
+          provider === 'pathao' ? 'SEND_PATHAO_EXCHANGE' : 'SEND_STEADFAST_EXCHANGE',
+          'ERROR',
+          err.message
+        );
+    } catch {
+      // ignore SQLite log error
+    }
+    res.status(500).json({ error: err.message });
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
+// GET payment history & due summary for an order (SQLite ledger + MySQL payment_status)
+router.get('/:id/payments', async (req, res) => {
+  try {
+    const order = await fetchOrder(pool, req.params.id);
+    const ledger = computeOrderPaymentLedger(order);
+    res.json({ success: true, order_id: order.id, ...ledger });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST record a full or partial payment in SQLite order_payments, auto-marking MySQL paid when settled
+router.post('/:id/payments', async (req, res) => {
+  const orderId = req.params.id;
+  const amountNum = Number(req.body?.amount);
+  const paymentMethod = String(req.body?.payment_method || 'cash').trim().slice(0, 40) || 'cash';
+  const paymentDate = String(req.body?.payment_date || '').trim() || getLocalDateString();
+  const note = String(req.body?.note || '').trim().slice(0, 240);
+
+  if (!Number.isFinite(amountNum) || amountNum <= 0) {
+    return res.status(400).json({ error: 'Payment amount must be greater than zero.' });
+  }
+
+  const connection = await pool.getConnection();
+  try {
+    const order = await fetchOrder(connection, orderId);
+    const db = getDb();
+    const beforeLedger = computeOrderPaymentLedger(order, db);
+
+    if (beforeLedger.remaining_due <= 0) {
+      return res.status(400).json({ error: 'This order has no remaining due amount.' });
+    }
+
+    const appliedAmount = Math.round(Math.min(amountNum, beforeLedger.remaining_due) * 100) / 100;
+    db.prepare(
+      `INSERT INTO order_payments (order_id, order_code, amount, payment_method, payment_date, note, source, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, 'manual', 'admin')`
+    ).run(String(order.id), String(order.code || order.id), appliedAmount, paymentMethod, paymentDate, note);
+
+    const newRemaining = Math.max(0, Math.round((beforeLedger.remaining_due - appliedAmount) * 100) / 100);
+    if (newRemaining <= 0 && String(order.payment_status || '').toLowerCase() !== 'paid') {
+      const now = getCurrentDateTime();
+      await updateDatabase(connection, order.id, { payment_status: 'paid' });
+      await connection.query(
+        "UPDATE `order_details` SET `payment_status` = 'paid', `updated_at` = ? WHERE `order_id` = ?",
+        [now, order.id]
+      );
+    }
+
+    const verifiedOrder = await verifyDatabase(connection, order.id);
+    const updatedLedger = computeOrderPaymentLedger(verifiedOrder, db);
+
+    res.json({
+      success: true,
+      order: verifiedOrder,
+      ...updatedLedger,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
+// DELETE a recorded payment entry and re-sync MySQL payment_status if due becomes > 0
+router.delete('/:id/payments/:paymentId', async (req, res) => {
+  const orderId = req.params.id;
+  const paymentId = Number(req.params.paymentId);
+  if (!paymentId) return res.status(400).json({ error: 'Invalid payment ID.' });
+
+  const connection = await pool.getConnection();
+  try {
+    const order = await fetchOrder(connection, orderId);
+    const db = getDb();
+    const row = db
+      .prepare('SELECT * FROM order_payments WHERE id = ? AND order_id = ?')
+      .get(paymentId, String(order.id)) as any;
+    if (!row) {
+      return res.status(404).json({ error: 'Payment record not found.' });
+    }
+
+    db.prepare('DELETE FROM order_payments WHERE id = ?').run(paymentId);
+
+    // Re-evaluate unpaid vs paid when a manual payment is removed
+    const tempOrder = { ...order, payment_status: 'unpaid' };
+    const evalLedger = computeOrderPaymentLedger(tempOrder, db);
+    if (evalLedger.remaining_due > 0 && String(order.payment_status || '').toLowerCase() === 'paid') {
+      const now = getCurrentDateTime();
+      await updateDatabase(connection, order.id, { payment_status: 'unpaid' });
+      await connection.query(
+        "UPDATE `order_details` SET `payment_status` = 'unpaid', `updated_at` = ? WHERE `order_id` = ?",
+        [now, order.id]
+      );
+    }
+
+    const verifiedOrder = await verifyDatabase(connection, order.id);
+    const updatedLedger = computeOrderPaymentLedger(verifiedOrder, db);
+    res.json({ success: true, order: verifiedOrder, ...updatedLedger });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  } finally {
+    if (connection) connection.release();
   }
 });
 

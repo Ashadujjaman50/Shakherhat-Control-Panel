@@ -5,11 +5,13 @@ import {
 import Button from '../components/ui/Button.js';
 import Icon from '../components/ui/Icon.js';
 import {
-  Badge, Card, CardHeader, EmptyState, Field, InlineAlert, PageHeader, SegmentedControl, Switch, Tabs, cx,
+  Badge, Card, CardHeader, CourierLogo, EmptyState, Field, InlineAlert, PageHeader, SegmentedControl, Switch, Tabs, cx,
 } from '../components/ui/primitives.js';
 import { useFeedback } from '../components/ui/feedback.js';
 import { MoneyField } from '../components/ui/inputs.js';
 import { parseSqliteDate } from '../utils/orderHelpers.js';
+
+type SettingsSection = 'couriers' | 'sms' | 'defaults' | 'print' | 'appearance' | 'activity';
 
 export default function Settings() {
   const {
@@ -18,7 +20,7 @@ export default function Settings() {
   } = useTheme();
   const { toast } = useFeedback();
 
-  const [section, setSection] = useState<'integrations' | 'print' | 'appearance' | 'activity'>('integrations');
+  const [section, setSection] = useState<SettingsSection>('couriers');
   const [showCustomizer, setShowCustomizer] = useState(false);
   const [activeTab, setActiveTab] = useState<Theme>(theme || 'light');
   const [isSandbox, setIsSandbox] = useState(false);
@@ -48,6 +50,23 @@ export default function Settings() {
   const [isTestingSms, setIsTestingSms] = useState(false);
   const [isSavingDefaults, setIsSavingDefaults] = useState(false);
   const [isTestingSteadfast, setIsTestingSteadfast] = useState(false);
+  const [sfPingInfo, setSfPingInfo] = useState<string | null>(null);
+  const [sfBalance, setSfBalance] = useState<number | null>(null);
+  const [policeStations, setPoliceStations] = useState<any[]>([]);
+  const [loadingPoliceStations, setLoadingPoliceStations] = useState(false);
+  const [pickupAddressId, setPickupAddressId] = useState('');
+  const [pickupPoliceStationId, setPickupPoliceStationId] = useState('');
+  const [pickupAddress, setPickupAddress] = useState('');
+  const [pickupContactNumber, setPickupContactNumber] = useState('');
+  const [pickupEstimQty, setPickupEstimQty] = useState('10');
+  const [pickupNote, setPickupNote] = useState('');
+  const [isSendingPickup, setIsSendingPickup] = useState(false);
+
+  // Purchase Marketing & Profit Margin Settings
+  const [marketingCostPct, setMarketingCostPct] = useState('25');
+  const [profitMargin1Pct, setProfitMargin1Pct] = useState('25');
+  const [profitMargin2Pct, setProfitMargin2Pct] = useState('28');
+  const [isSavingPurchasePricing, setIsSavingPurchasePricing] = useState(false);
 
   // Print Setup State
   const [printWidthInch, setPrintWidthInch] = useState('3.15');
@@ -170,7 +189,7 @@ export default function Settings() {
       .catch(err => console.error('Error fetching logs:', err));
   };
 
-  const handleSectionChange = (next: 'integrations' | 'print' | 'appearance' | 'activity') => {
+  const handleSectionChange = (next: SettingsSection) => {
     setSection(next);
     if (next === 'activity') {
       markLogsAsRead();
@@ -197,7 +216,7 @@ export default function Settings() {
           setSteadfastBaseUrl(data.steadfast?.base_url || 'https://portal.packzy.com/api/v1');
           setSteadfastApiKey(data.steadfast?.api_key || '');
           setSteadfastSecretKey(data.steadfast?.has_secret ? '********' : '');
-          setDefaultPackagingCost(String(data.defaults?.default_packaging_cost ?? 15));
+          setDefaultPackagingCost(String(data.defaults?.default_packaging_cost ?? 0));
           setSmsGatewayUrl(data.defaults?.sms_gateway_url || 'https://api.shakherhat.com');
           setSmsApiKey(data.defaults?.has_sms_api_key ? '********' : '');
           setSmsSenderId(data.defaults?.sms_sender_id || '');
@@ -220,7 +239,39 @@ export default function Settings() {
       })
       .catch(() => {});
 
+    fetch('/api/settings/purchase-pricing')
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success && data.settings) {
+          setMarketingCostPct(String(data.settings.marketing_cost_pct ?? 25));
+          setProfitMargin1Pct(String(data.settings.profit_margin_1_pct ?? 25));
+          setProfitMargin2Pct(String(data.settings.profit_margin_2_pct ?? 28));
+        }
+      })
+      .catch(() => {});
+
     fetchLogs();
+
+    fetch('/api/steadfast/pickup-config')
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success && data.pickup) {
+          setPickupAddressId(String(data.pickup.address_id || ''));
+          setPickupPoliceStationId(String(data.pickup.police_station_id || ''));
+          setPickupAddress(String(data.pickup.address || ''));
+          setPickupContactNumber(String(data.pickup.contact_number || ''));
+        }
+      })
+      .catch(() => {});
+
+    fetch('/api/steadfast/police-stations')
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success && Array.isArray(data.police_stations)) {
+          setPoliceStations(data.police_stations);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const handlePrintLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -333,10 +384,40 @@ export default function Settings() {
 
   const handleSaveDefaults = () =>
     saveConfigSection(
-      { default_packaging_cost: Number(defaultPackagingCost) || 15 },
+      { default_packaging_cost: defaultPackagingCost === '' ? 0 : Math.max(0, Number(defaultPackagingCost) || 0) },
       setIsSavingDefaults,
       'Operational packaging defaults saved.'
     );
+
+  const handleSavePurchasePricing = async () => {
+    const parsePct = (raw: string, label: string) => {
+      const n = Number(raw);
+      if (raw.trim() === '' || !Number.isFinite(n) || n < 0 || n > 500) {
+        throw new Error(`${label} must be between 0 and 500%.`);
+      }
+      return Math.round(n * 100) / 100;
+    };
+    setIsSavingPurchasePricing(true);
+    try {
+      const res = await fetch('/api/settings/purchase-pricing', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          marketing_cost_pct: parsePct(marketingCostPct, 'Marketing Cost %'),
+          profit_margin_1_pct: parsePct(profitMargin1Pct, 'Profit Margin 1 %'),
+          profit_margin_2_pct: parsePct(profitMargin2Pct, 'Profit Margin 2 %'),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to save purchase pricing settings');
+      showToast('Purchase marketing & margin settings saved.');
+      fetchLogs();
+    } catch (e: any) {
+      showToast('Error: ' + e.message);
+    } finally {
+      setIsSavingPurchasePricing(false);
+    }
+  };
 
   const handleTestSteadfast = async () => {
     setIsTestingSteadfast(true);
@@ -344,13 +425,72 @@ export default function Settings() {
       const res = await fetch('/api/settings/test-steadfast', { method: 'POST' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Steadfast connection failed');
-      showToast('Steadfast API Connected! Balance: ' + JSON.stringify(data.data?.current_balance ?? 'OK'));
+      const bal = data.data?.current_balance;
+      if (bal !== undefined && bal !== null) setSfBalance(Number(bal));
+      if (data.ping?.time) setSfPingInfo(`Reachable (${data.ping.time})`);
+      showToast(`Steadfast API Connected! Balance: ৳${bal ?? 'OK'}`);
       fetchLogs();
     } catch (e: any) {
       showToast('Steadfast Error: ' + e.message);
       fetchLogs();
     } finally {
       setIsTestingSteadfast(false);
+    }
+  };
+
+  const handlePingSteadfast = async () => {
+    try {
+      const res = await fetch('/api/steadfast/ping');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Ping failed');
+      const msg = `${data.ping?.message || 'pong'} · ${data.ping?.time || ''}`;
+      setSfPingInfo(msg);
+      showToast(`Steadfast /ping OK: ${msg}`);
+    } catch (e: any) {
+      setSfPingInfo(`Error: ${e.message}`);
+      showToast('Steadfast Ping Error: ' + e.message);
+    }
+  };
+
+  const handleRefreshPoliceStations = async () => {
+    setLoadingPoliceStations(true);
+    try {
+      const res = await fetch('/api/steadfast/police-stations?refresh=1');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to load police stations');
+      setPoliceStations(Array.isArray(data.police_stations) ? data.police_stations : []);
+      showToast(`Loaded ${data.police_stations?.length || 0} Steadfast police stations.`);
+    } catch (e: any) {
+      showToast('Police Stations Error: ' + e.message);
+    } finally {
+      setLoadingPoliceStations(false);
+    }
+  };
+
+  const handleSendPickupRequest = async () => {
+    setIsSendingPickup(true);
+    try {
+      const res = await fetch('/api/steadfast/pickup-request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          address_id: Number(pickupAddressId),
+          police_station_id: Number(pickupPoliceStationId),
+          address: pickupAddress,
+          contact_number: pickupContactNumber,
+          estim_qty: pickupEstimQty,
+          note: pickupNote,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Pickup request failed');
+      showToast(data.message || 'Pickup request sent!');
+      fetchLogs();
+    } catch (e: any) {
+      showToast('Pickup Request Error: ' + e.message);
+      fetchLogs();
+    } finally {
+      setIsSendingPickup(false);
     }
   };
 
@@ -468,7 +608,9 @@ export default function Settings() {
           value={section}
           onChange={handleSectionChange}
           tabs={[
-            { key: 'integrations', label: 'Integrations', icon: 'api' },
+            { key: 'couriers', label: 'Courier APIs', icon: 'local_shipping' },
+            { key: 'sms', label: 'SMS Gateway', icon: 'sms' },
+            { key: 'defaults', label: 'Costs & Margins', icon: 'account_balance_wallet' },
             { key: 'print', label: 'Print setup', icon: 'printer' },
             { key: 'appearance', label: 'Appearance', icon: 'palette' },
             { key: 'activity', label: 'API activity', icon: 'analytics', count: unreadCount > 0 ? unreadCount : undefined },
@@ -476,23 +618,21 @@ export default function Settings() {
         />
       </div>
 
-      {/* ---------------- Integrations ---------------- */}
-      {section === 'integrations' && (
-        <div className="space-y-8">
-          {/* Category 1: Courier APIs */}
-          <section className="space-y-4">
-            <div className="flex items-center justify-between border-b border-outline-variant pb-2">
-              <div>
-                <h2 className="text-base font-bold text-on-surface">Courier APIs</h2>
-                <p className="text-xs text-on-surface-variant">Configure Pathao and Steadfast delivery credentials independently.</p>
-              </div>
-              <Badge tone="primary">2 Couriers</Badge>
+      {/* ---------------- Courier APIs ---------------- */}
+      {section === 'couriers' && (
+        <section className="space-y-4">
+          <div className="flex items-center justify-between border-b border-outline-variant pb-2">
+            <div>
+              <h2 className="text-base font-bold text-on-surface">Courier APIs</h2>
+              <p className="text-xs text-on-surface-variant">Configure Pathao and Steadfast delivery credentials independently.</p>
             </div>
+            <Badge tone="primary">2 Couriers</Badge>
+          </div>
 
-            <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+          <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
               <Card>
                 <CardHeader
-                  icon="local_shipping"
+                  icon={<CourierLogo provider="pathao" size={26} />}
                   title="Pathao Courier API"
                   description="Stored in .env (Production / Sandbox)"
                   actions={
@@ -528,8 +668,9 @@ export default function Settings() {
                     {credentialInput('p-store', 'Store ID', storeId, setStoreId, { placeholder: 'e.g. Dhaka_Central_01', className: 'md:col-span-2' })}
                   </div>
                   <div className="flex flex-col-reverse gap-2 border-t border-outline-variant pt-4 sm:flex-row sm:justify-between">
-                    <Button variant="outline" iconLeft="api" onClick={handleTestAPI} isLoading={isTesting} loadingText="Testing…">
-                      Test Pathao
+                    <Button variant="outline" onClick={handleTestAPI} isLoading={isTesting} loadingText="Testing…">
+                      <CourierLogo provider="pathao" size={15} />
+                      <span>Test Pathao</span>
                     </Button>
                     <Button variant="primary" iconLeft="save" onClick={handleSaveCredentials} isLoading={isSaving} loadingText="Saving…">
                       Save Pathao API
@@ -540,9 +681,12 @@ export default function Settings() {
 
               <Card>
                 <CardHeader
-                  icon="delivery_dining"
+                  icon={<CourierLogo provider="steadfast" size={26} />}
                   title="Steadfast Courier API"
                   description="Stored in .env (Packzy Portal v1)"
+                  actions={
+                    sfBalance !== null ? <Badge tone="success">Balance: ৳{sfBalance.toLocaleString()}</Badge> : undefined
+                  }
                 />
                 <div className="space-y-5 p-5">
                   <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -567,10 +711,19 @@ export default function Settings() {
                       },
                     })}
                   </div>
+                  {sfPingInfo && (
+                    <p className="text-xs text-on-surface-variant">Server status: <span className="font-medium text-on-surface">{sfPingInfo}</span></p>
+                  )}
                   <div className="flex flex-col-reverse gap-2 border-t border-outline-variant pt-4 sm:flex-row sm:justify-between">
-                    <Button variant="outline" iconLeft="api" isLoading={isTestingSteadfast} loadingText="Testing…" onClick={handleTestSteadfast}>
-                      Test Steadfast
-                    </Button>
+                    <div className="flex flex-wrap gap-2">
+                      <Button variant="outline" isLoading={isTestingSteadfast} loadingText="Testing…" onClick={handleTestSteadfast}>
+                        <CourierLogo provider="steadfast" size={15} />
+                        <span>Test Steadfast</span>
+                      </Button>
+                      <Button variant="outline" onClick={handlePingSteadfast}>
+                        Ping Server
+                      </Button>
+                    </div>
                     <Button variant="primary" iconLeft="save" isLoading={isSavingSteadfast} loadingText="Saving…" onClick={handleSaveSteadfast}>
                       Save Steadfast API
                     </Button>
@@ -578,89 +731,203 @@ export default function Settings() {
                 </div>
               </Card>
             </div>
+
+            <Card>
+              <CardHeader
+                icon={<CourierLogo provider="steadfast" size={24} />}
+                title="Steadfast Rider Pickup Request & Thana Lookup"
+                description="Request a Steadfast rider pickup (`/create_pickup_request`) using your saved Pickup Address ID and Thana (`/police_stations`)"
+                actions={
+                  <Button variant="outline" size="xs" iconLeft="refresh" isLoading={loadingPoliceStations} onClick={handleRefreshPoliceStations}>
+                    Sync Thanas ({policeStations.length})
+                  </Button>
+                }
+              />
+              <div className="space-y-4 p-5">
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+                  {credentialInput('sf-pick-addr-id', 'Pickup Address ID *', pickupAddressId, setPickupAddressId, {
+                    placeholder: 'From Steadfast Pickup Addresses',
+                    mono: true,
+                  })}
+                  <Field label="Police Station (Thana) *" htmlFor="sf-pick-ps">
+                    <select
+                      id="sf-pick-ps"
+                      value={pickupPoliceStationId}
+                      onChange={(e) => setPickupPoliceStationId(e.target.value)}
+                      className="ui-input"
+                    >
+                      <option value="">Select Thana…</option>
+                      {policeStations.map((ps: any) => (
+                        <option key={ps.id} value={ps.id}>
+                          {ps.name || ps.police_station_name}{ps.district_name || ps.district ? ` (${ps.district_name || ps.district})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  {credentialInput('sf-pick-phone', 'Contact Number *', pickupContactNumber, setPickupContactNumber, {
+                    placeholder: '01712345678',
+                    mono: true,
+                  })}
+                  {credentialInput('sf-pick-qty', 'Estimated Parcels', pickupEstimQty, setPickupEstimQty, {
+                    placeholder: '10',
+                    type: 'number',
+                  })}
+                </div>
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  {credentialInput('sf-pick-addr', 'Pickup Address *', pickupAddress, setPickupAddress, {
+                    placeholder: 'House / Road / Area',
+                  })}
+                  {credentialInput('sf-pick-note', 'Rider Note (optional)', pickupNote, setPickupNote, {
+                    placeholder: 'Call before arrival',
+                  })}
+                </div>
+                <div className="flex justify-end border-t border-outline-variant pt-4">
+                  <Button
+                    variant="primary"
+                    iconLeft="local_shipping"
+                    isLoading={isSendingPickup}
+                    loadingText="Requesting…"
+                    onClick={handleSendPickupRequest}
+                    className="!border-[#00a862] !bg-[#00a862] !text-white hover:!border-[#009154] hover:!bg-[#009154]"
+                  >
+                    Request Rider Pickup
+                  </Button>
+                </div>
+              </div>
+            </Card>
           </section>
+      )}
 
-          {/* Category 2: Messaging & SMS API + Operational Defaults */}
-          <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
-            <section className="space-y-4">
-              <div className="flex items-center justify-between border-b border-outline-variant pb-2">
-                <div>
-                  <h2 className="text-base font-bold text-on-surface">SMS Gateway API</h2>
-                  <p className="text-xs text-on-surface-variant">Used by Customers & SMS campaigns (`/sms/sendSms`).</p>
-                </div>
-                <Badge tone="info">SMS</Badge>
-              </div>
-
-              <Card>
-                <CardHeader
-                  icon="sms"
-                  title="Shakherhat SMS Gateway"
-                  description="Stored in .env (`SMS_GATEWAY_URL`, `SMS_API_KEY`)"
-                />
-                <div className="space-y-5 p-5">
-                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                    {credentialInput('s-gw', 'SMS gateway base URL', smsGatewayUrl, setSmsGatewayUrl, {
-                      placeholder: 'https://api.shakherhat.com',
-                      mono: true,
-                      className: 'md:col-span-2',
-                    })}
-                    {credentialInput('s-sms-key', 'API key (X-API-KEY)', smsApiKey, setSmsApiKey, {
-                      type: 'password',
-                      placeholder: 'sk_live_...',
-                      mono: true,
-                      autoComplete: 'new-password',
-                      onFocus: () => {
-                        if (smsApiKey === '********') setSmsApiKey('');
-                      },
-                    })}
-                    {credentialInput('s-sender', 'Sender ID / masking', smsSenderId, setSmsSenderId, {
-                      placeholder: 'e.g. SHAKHERHAT',
-                    })}
-                  </div>
-                  <div className="flex flex-col-reverse gap-2 border-t border-outline-variant pt-4 sm:flex-row sm:justify-between">
-                    <Button variant="outline" iconLeft="api" isLoading={isTestingSms} loadingText="Testing…" onClick={handleTestSms}>
-                      Test SMS
-                    </Button>
-                    <Button variant="primary" iconLeft="save" isLoading={isSavingSms} loadingText="Saving…" onClick={handleSaveSms}>
-                      Save SMS API
-                    </Button>
-                  </div>
-                </div>
-              </Card>
-            </section>
-
-            <section className="space-y-4">
-              <div className="flex items-center justify-between border-b border-outline-variant pb-2">
-                <div>
-                  <h2 className="text-base font-bold text-on-surface">Operational Defaults</h2>
-                  <p className="text-xs text-on-surface-variant">Accounting & per-order cost defaults stored in SQLite.</p>
-                </div>
-                <Badge tone="neutral">Accounting</Badge>
-              </div>
-
-              <Card>
-                <CardHeader
-                  icon="inventory_2"
-                  title="Packaging & Order Costs"
-                  description="Applied automatically in Accounts & P&L calculations"
-                />
-                <div className="space-y-5 p-5">
-                  <MoneyField
-                    id="s-pack"
-                    label="Default packaging cost per order"
-                    value={defaultPackagingCost}
-                    onChange={setDefaultPackagingCost}
-                  />
-                  <div className="flex justify-end border-t border-outline-variant pt-4">
-                    <Button variant="primary" iconLeft="save" isLoading={isSavingDefaults} loadingText="Saving…" onClick={handleSaveDefaults}>
-                      Save defaults
-                    </Button>
-                  </div>
-                </div>
-              </Card>
-            </section>
+      {/* ---------------- SMS Gateway ---------------- */}
+      {section === 'sms' && (
+        <section className="space-y-4">
+          <div className="flex items-center justify-between border-b border-outline-variant pb-2">
+            <div>
+              <h2 className="text-base font-bold text-on-surface">SMS Gateway API</h2>
+              <p className="text-xs text-on-surface-variant">Used by Customers & SMS campaigns (`/sms/sendSms`).</p>
+            </div>
+            <Badge tone="info">SMS</Badge>
           </div>
-        </div>
+
+          <Card className="max-w-3xl">
+            <CardHeader
+              icon="sms"
+              title="Shakherhat SMS Gateway"
+              description="Stored in .env (`SMS_GATEWAY_URL`, `SMS_API_KEY`)"
+            />
+            <div className="space-y-5 p-5">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {credentialInput('s-gw', 'SMS gateway base URL', smsGatewayUrl, setSmsGatewayUrl, {
+                  placeholder: 'https://api.shakherhat.com',
+                  mono: true,
+                  className: 'md:col-span-2',
+                })}
+                {credentialInput('s-sms-key', 'API key (X-API-KEY)', smsApiKey, setSmsApiKey, {
+                  type: 'password',
+                  placeholder: 'sk_live_...',
+                  mono: true,
+                  autoComplete: 'new-password',
+                  onFocus: () => {
+                    if (smsApiKey === '********') setSmsApiKey('');
+                  },
+                })}
+                {credentialInput('s-sender', 'Sender ID / masking', smsSenderId, setSmsSenderId, {
+                  placeholder: 'e.g. SHAKHERHAT',
+                })}
+              </div>
+              <div className="flex flex-col-reverse gap-2 border-t border-outline-variant pt-4 sm:flex-row sm:justify-between">
+                <Button variant="outline" iconLeft="api" isLoading={isTestingSms} loadingText="Testing…" onClick={handleTestSms}>
+                  Test SMS
+                </Button>
+                <Button variant="primary" iconLeft="save" isLoading={isSavingSms} loadingText="Saving…" onClick={handleSaveSms}>
+                  Save SMS API
+                </Button>
+              </div>
+            </div>
+          </Card>
+        </section>
+      )}
+
+      {/* ---------------- Costs & Margins ---------------- */}
+      {section === 'defaults' && (
+        <section className="space-y-4">
+          <div className="flex items-center justify-between border-b border-outline-variant pb-2">
+            <div>
+              <h2 className="text-base font-bold text-on-surface">Operational & Purchase Defaults</h2>
+              <p className="text-xs text-on-surface-variant">Accounting order costs & Product Purchase margin percentages stored in SQLite.</p>
+            </div>
+            <Badge tone="neutral">Accounting & Purchase</Badge>
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+            <Card>
+              <CardHeader
+                icon="inventory_2"
+                title="Packaging & Order Costs"
+                description="Applied automatically in Accounts & P&L calculations"
+              />
+              <div className="space-y-5 p-5">
+                <MoneyField
+                  id="s-pack"
+                  label="Default packaging cost per order"
+                  value={defaultPackagingCost}
+                  onChange={setDefaultPackagingCost}
+                />
+                <div className="flex justify-end border-t border-outline-variant pt-4">
+                  <Button variant="primary" iconLeft="save" isLoading={isSavingDefaults} loadingText="Saving…" onClick={handleSaveDefaults}>
+                    Save defaults
+                  </Button>
+                </div>
+              </div>
+            </Card>
+
+            <Card>
+              <CardHeader
+                icon="analytics"
+                title="Purchase Cost & Profit Margins"
+                description="Used dynamically by Product Purchase cost & selling price calculator"
+              />
+              <div className="space-y-5 p-5">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  {[
+                    { id: 's-mkt-pct', label: 'Marketing Cost % (T)', value: marketingCostPct, onChange: setMarketingCostPct },
+                    { id: 's-pm1-pct', label: 'Profit Margin 1 % (X)', value: profitMargin1Pct, onChange: setProfitMargin1Pct },
+                    { id: 's-pm2-pct', label: 'Profit Margin 2 % (Y)', value: profitMargin2Pct, onChange: setProfitMargin2Pct },
+                  ].map((f) => (
+                    <div key={f.id}>
+                      <Field label={f.label} htmlFor={f.id}>
+                        <div className="relative">
+                          <input
+                            id={f.id}
+                            type="number"
+                            step="any"
+                            min="0"
+                            max="500"
+                            value={f.value}
+                            onChange={(e) => f.onChange(e.target.value)}
+                            className="ui-input pr-8 tabular-nums"
+                          />
+                          <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-on-surface-muted">%</span>
+                        </div>
+                      </Field>
+                    </div>
+                  ))}
+                </div>
+                <div className="flex justify-end border-t border-outline-variant pt-4">
+                  <Button
+                    variant="primary"
+                    iconLeft="save"
+                    isLoading={isSavingPurchasePricing}
+                    loadingText="Saving…"
+                    onClick={handleSavePurchasePricing}
+                  >
+                    Save purchase rates
+                  </Button>
+                </div>
+              </div>
+            </Card>
+          </div>
+        </section>
       )}
 
       {/* ---------------- Appearance ---------------- */}
@@ -811,10 +1078,12 @@ export default function Settings() {
                 <div className="flex flex-wrap gap-2">
                   {[
                     { label: '2 inch', value: '2', hint: '51 mm' },
+                    { label: '2.2 inch', value: '2.2', hint: '56 mm' },
                     { label: '3 inch', value: '3', hint: '76 mm' },
+                    { label: '3.15 inch', value: '3.15', hint: '80 mm' },
                     { label: '3.2 inch', value: '3.2', hint: '81 mm' },
                   ].map((preset) => {
-                    const active = Math.abs((Number(printWidthInch) || 0) - Number(preset.value)) < 0.05;
+                    const active = Math.abs((Number(printWidthInch) || 0) - Number(preset.value)) < 0.025;
                     return (
                       <button
                         key={preset.value}
@@ -855,11 +1124,15 @@ export default function Settings() {
                 <span className="ui-label">Thermal invoice logo</span>
                 <div className="flex flex-wrap items-center gap-4">
                   <div className="flex h-16 min-w-[140px] items-center justify-center rounded-xl border border-outline-variant bg-white px-4 py-2">
-                    <img
-                      src={printLogoDataUrl || '/thermal-logo.png'}
-                      alt="Thermal logo"
-                      className="max-h-11 w-auto object-contain"
-                    />
+                    {printLogoDataUrl === 'none' ? (
+                      <span className="text-xs font-medium text-slate-400">No logo</span>
+                    ) : (
+                      <img
+                        src={printLogoDataUrl || '/thermal-logo.png'}
+                        alt="Thermal logo"
+                        className="max-h-11 w-auto object-contain"
+                      />
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-outline-variant bg-surface-container-low px-3 text-xs font-semibold text-on-surface transition-colors hover:bg-surface-container">
@@ -872,8 +1145,23 @@ export default function Settings() {
                         className="sr-only"
                       />
                     </label>
-                    {printLogoDataUrl && (
-                      <Button variant="outline" size="sm" onClick={() => setPrintLogoDataUrl('')}>
+                    {printLogoDataUrl !== 'none' ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        iconLeft="delete"
+                        onClick={() => setPrintLogoDataUrl('none')}
+                        className="border-error/30 text-error hover:bg-error/10"
+                      >
+                        Remove logo
+                      </Button>
+                    ) : (
+                      <Button variant="outline" size="sm" iconLeft="restore" onClick={() => setPrintLogoDataUrl('')}>
+                        Restore default
+                      </Button>
+                    )}
+                    {printLogoDataUrl && printLogoDataUrl !== 'none' && (
+                      <Button variant="ghost" size="sm" onClick={() => setPrintLogoDataUrl('')}>
                         Reset default
                       </Button>
                     )}
@@ -957,11 +1245,13 @@ export default function Settings() {
                 }}
                 className="rounded-lg border border-outline-variant bg-white p-4 text-center text-[#0f172a] shadow-sm transition-all"
               >
-                <img
-                  src={printLogoDataUrl || '/thermal-logo.png'}
-                  alt="Preview logo"
-                  className="mx-auto mb-1.5 max-h-10 w-auto object-contain"
-                />
+                {printLogoDataUrl !== 'none' && (
+                  <img
+                    src={printLogoDataUrl || '/thermal-logo.png'}
+                    alt="Preview logo"
+                    className="mx-auto mb-1.5 max-h-10 w-auto object-contain"
+                  />
+                )}
                 {printBusinessName.trim() && (
                   <p className="text-sm font-bold leading-tight">{printBusinessName}</p>
                 )}
@@ -1097,6 +1387,7 @@ const ACTION_TITLE_MAP: Record<string, string> = {
   TEST_STEADFAST_API: 'Test Steadfast API',
   SAVE_STEADFAST_API: 'Save Steadfast API',
   SEND_STEADFAST: 'Send to Steadfast API',
+  STEADFAST_PICKUP_REQUEST: 'Steadfast Pickup Request API',
   TEST_SMS_API: 'Test SMS API',
   SAVE_SMS_API: 'Save SMS API',
   SEND_SMS: 'Send SMS API',
