@@ -5,11 +5,12 @@ import path from 'path';
 import dotenv from 'dotenv';
 import { getSmsGatewayCredentials, getSteadfastCredentials } from '../utils/steadfastConfig.js';
 import { issuePathaoToken } from '../utils/pathaoClient.js';
+import { resolveAppFile } from '../utils/appPaths.js';
 
 const router = express.Router();
 
 function getEnvPath() {
-  return path.resolve(process.cwd(), '.env');
+  return resolveAppFile('.env');
 }
 
 function updateEnvFile(updates: Record<string, string>) {

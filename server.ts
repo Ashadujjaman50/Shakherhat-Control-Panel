@@ -3,7 +3,8 @@ import path from 'path';
 import fs from 'fs';
 import cookieParser from 'cookie-parser';
 import { initDb } from './src/server/db.js';
-import { initSqliteDb } from './src/server/sqlite.js';
+import { getSqliteDiagnostics, initSqliteDb } from './src/server/sqlite.js';
+import { resolveAppRoot } from './src/server/utils/appPaths.js';
 import ordersRouter from './src/server/api/orders.js';
 import settingsRouter from './src/server/api/settings.js';
 import authRouter from './src/server/api/auth.js';
@@ -43,19 +44,24 @@ async function startServer() {
   app.use('/api/steadfast', steadfastRouter);
 
   app.get('/api/health', (req, res) => {
-    res.json({ status: 'ok' });
+    res.json({
+      status: 'ok',
+      sqlite: getSqliteDiagnostics(),
+    });
   });
 
   // Serve compiled production dist assets if dist folder exists or NODE_ENV=production
-  const currentDir = typeof __dirname !== 'undefined' ? __dirname : process.cwd();
+  const appRoot = resolveAppRoot();
+  const currentDir = typeof __dirname !== 'undefined' ? __dirname : appRoot;
   const distCandidates = [
+    path.join(appRoot, 'dist'),
     path.join(process.cwd(), 'dist'),
     currentDir,
     path.join(currentDir, 'dist'),
   ];
   const distPath =
     distCandidates.find((dir) => fs.existsSync(path.join(dir, 'index.html'))) ||
-    path.join(process.cwd(), 'dist');
+    path.join(appRoot, 'dist');
   const isProduction = process.env.NODE_ENV === 'production' || fs.existsSync(path.join(distPath, 'index.html'));
 
   if (isProduction) {

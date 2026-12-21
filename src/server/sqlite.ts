@@ -1,27 +1,143 @@
-import Database from 'better-sqlite3';
+import fs from 'fs';
+import { createRequire } from 'node:module';
 import path from 'path';
+import { resolveAppFile, resolveAppRoot } from './utils/appPaths.js';
 
-const dbPath = path.resolve(process.cwd(), 'management_logs.sqlite');
+const dbPath = resolveAppFile('management_logs.sqlite');
+const dynamicRequire: NodeRequire =
+  typeof require === 'function'
+    ? require
+    : createRequire(path.resolve(resolveAppRoot(), 'package.json'));
 
 let dbInstance: any = null;
+const sqliteState: {
+  driver: 'better-sqlite3' | 'node:sqlite' | 'none';
+  dbPath: string;
+  betterSqliteError: string | null;
+  nodeSqliteError: string | null;
+  initialized: boolean;
+} = {
+  driver: 'none',
+  dbPath,
+  betterSqliteError: null,
+  nodeSqliteError: null,
+  initialized: false,
+};
+
+function sanitizeSqlParams(params: any[]): any[] {
+  return params.map((p) => {
+    if (p === undefined) return null;
+    if (typeof p === 'boolean') return p ? 1 : 0;
+    return p;
+  });
+}
+
+function wrapNodeSqlite(syncDb: any) {
+  return {
+    exec(sql: string) {
+      return syncDb.exec(sql);
+    },
+    prepare(sql: string) {
+      const stmt = syncDb.prepare(sql);
+      return {
+        run(...params: any[]) {
+          const info = stmt.run(...sanitizeSqlParams(params));
+          return {
+            changes: Number(info?.changes ?? 0),
+            lastInsertRowid: Number(info?.lastInsertRowid ?? 0),
+          };
+        },
+        get(...params: any[]) {
+          const row = stmt.get(...sanitizeSqlParams(params));
+          return row ? { ...row } : undefined;
+        },
+        all(...params: any[]) {
+          const rows = stmt.all(...sanitizeSqlParams(params)) || [];
+          return rows.map((r: any) => ({ ...r }));
+        },
+      };
+    },
+    close() {
+      syncDb.close();
+    },
+  };
+}
 
 export function getDb() {
-  if (!dbInstance) {
-    try {
-      dbInstance = new Database(dbPath);
-    } catch (err) {
-      console.error('Failed to load better-sqlite3 database:', err);
-      return {
-        prepare: () => ({
-          run: () => ({ changes: 0, lastInsertRowid: 0 }),
-          get: () => null,
-          all: () => [],
-        }),
-        exec: () => {},
-      };
-    }
+  if (dbInstance) {
+    return dbInstance;
   }
-  return dbInstance;
+
+  // 1. Prefer native better-sqlite3 when binary loads cleanly on this host
+  try {
+    const BetterSqlite3 = dynamicRequire('better-sqlite3');
+    const candidate = new BetterSqlite3(dbPath);
+    candidate.prepare('SELECT 1').get();
+    dbInstance = candidate;
+    sqliteState.driver = 'better-sqlite3';
+    sqliteState.betterSqliteError = null;
+    return dbInstance;
+  } catch (err: any) {
+    sqliteState.betterSqliteError = err?.message || String(err);
+    console.warn('better-sqlite3 unavailable, trying built-in node:sqlite:', sqliteState.betterSqliteError);
+  }
+
+  // 2. Fallback to built-in Node.js SQLite (available without native compilation in Node >= 22.5)
+  try {
+    const nodeSqlite = dynamicRequire('node:sqlite');
+    if (nodeSqlite && typeof nodeSqlite.DatabaseSync === 'function') {
+      const syncDb = new nodeSqlite.DatabaseSync(dbPath);
+      syncDb.prepare('SELECT 1').get();
+      dbInstance = wrapNodeSqlite(syncDb);
+      sqliteState.driver = 'node:sqlite';
+      sqliteState.nodeSqliteError = null;
+      return dbInstance;
+    }
+    sqliteState.nodeSqliteError = 'node:sqlite DatabaseSync is not available on this Node version.';
+  } catch (err: any) {
+    sqliteState.nodeSqliteError = err?.message || String(err);
+    console.error('Failed to open SQLite with node:sqlite:', sqliteState.nodeSqliteError);
+  }
+
+  throw new Error(
+    `SQLite unavailable (better-sqlite3: ${sqliteState.betterSqliteError || 'n/a'}; node:sqlite: ${sqliteState.nodeSqliteError || 'n/a'})`
+  );
+}
+
+/** Returns safe non-secret diagnostics for /api/health to verify live SQLite driver and data. */
+export function getSqliteDiagnostics() {
+  const exists = fs.existsSync(dbPath);
+  const sizeBytes = exists ? fs.statSync(dbPath).size : 0;
+  let logsCount: number | null = null;
+  let suppliersCount: number | null = null;
+  let queryError: string | null = null;
+
+  try {
+    const db = getDb();
+    const logsRow = db.prepare('SELECT COUNT(*) as c FROM pathao_api_logs').get() as any;
+    const supRow = db.prepare('SELECT COUNT(*) as c FROM suppliers').get() as any;
+    logsCount = Number(logsRow?.c ?? 0);
+    suppliersCount = Number(supRow?.c ?? 0);
+  } catch (err: any) {
+    queryError = err?.message || String(err);
+  }
+
+  return {
+    ok: queryError === null && sqliteState.driver !== 'none',
+    driver: sqliteState.driver,
+    initialized: sqliteState.initialized,
+    dbExists: exists,
+    dbSizeBytes: sizeBytes,
+    dbPath,
+    appRoot: resolveAppRoot(),
+    cwd: process.cwd(),
+    nodeVersion: process.version,
+    logsCount,
+    suppliersCount,
+    betterSqliteError: sqliteState.betterSqliteError,
+    nodeSqliteError: sqliteState.nodeSqliteError,
+    queryError,
+  };
 }
 
 export function initSqliteDb() {
@@ -526,6 +642,7 @@ export function initSqliteDb() {
       VALUES ('defaults', '', '', '', 0, 'SHAKHERHAT')
     `).run();
 
+    sqliteState.initialized = true;
     return db;
   } catch (e) {
     console.error('SQLite initialization notice:', e);

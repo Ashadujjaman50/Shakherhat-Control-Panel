@@ -23,14 +23,58 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 
 // server.ts
 var import_express10 = __toESM(require("express"), 1);
-var import_path4 = __toESM(require("path"), 1);
-var import_fs3 = __toESM(require("fs"), 1);
+var import_path3 = __toESM(require("path"), 1);
+var import_fs5 = __toESM(require("fs"), 1);
 var import_cookie_parser = __toESM(require("cookie-parser"), 1);
 
 // src/server/db.ts
 var import_promise = __toESM(require("mysql2/promise"), 1);
 var import_dotenv = __toESM(require("dotenv"), 1);
-import_dotenv.default.config();
+
+// src/server/utils/appPaths.ts
+var import_fs = __toESM(require("fs"), 1);
+var import_path = __toESM(require("path"), 1);
+function uniqueDirs(dirs) {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const dir of dirs) {
+    if (!dir) continue;
+    const resolved = import_path.default.resolve(dir);
+    if (!seen.has(resolved)) {
+      seen.add(resolved);
+      out.push(resolved);
+    }
+  }
+  return out;
+}
+function getAppRootCandidates() {
+  const currentDir = typeof __dirname !== "undefined" ? __dirname : process.cwd();
+  const mainDir = typeof require !== "undefined" && require.main?.filename ? import_path.default.dirname(require.main.filename) : null;
+  return uniqueDirs([
+    process.cwd(),
+    import_path.default.resolve(currentDir, ".."),
+    mainDir,
+    currentDir
+  ]);
+}
+function resolveAppRoot() {
+  const candidates = getAppRootCandidates();
+  const markerMatch = candidates.find(
+    (dir) => import_fs.default.existsSync(import_path.default.join(dir, "management_logs.sqlite")) || import_fs.default.existsSync(import_path.default.join(dir, ".env")) || import_fs.default.existsSync(import_path.default.join(dir, "app.cjs")) || import_fs.default.existsSync(import_path.default.join(dir, "package.json"))
+  );
+  return markerMatch || candidates[0] || process.cwd();
+}
+function resolveAppFile(fileName) {
+  const candidates = getAppRootCandidates();
+  const existing = candidates.find((dir) => import_fs.default.existsSync(import_path.default.join(dir, fileName)));
+  if (existing) {
+    return import_path.default.join(existing, fileName);
+  }
+  return import_path.default.join(resolveAppRoot(), fileName);
+}
+
+// src/server/db.ts
+import_dotenv.default.config({ path: resolveAppFile(".env") });
 var pool = import_promise.default.createPool({
   host: process.env.DB_HOST,
   port: process.env.DB_PORT ? parseInt(process.env.DB_PORT, 10) : 3306,
@@ -60,28 +104,122 @@ async function initDb() {
 var db_default = pool;
 
 // src/server/sqlite.ts
-var import_better_sqlite3 = __toESM(require("better-sqlite3"), 1);
-var import_path = __toESM(require("path"), 1);
-var dbPath = import_path.default.resolve(process.cwd(), "management_logs.sqlite");
+var import_fs2 = __toESM(require("fs"), 1);
+var import_node_module = require("node:module");
+var import_path2 = __toESM(require("path"), 1);
+var dbPath = resolveAppFile("management_logs.sqlite");
+var dynamicRequire = typeof require === "function" ? require : (0, import_node_module.createRequire)(import_path2.default.resolve(resolveAppRoot(), "package.json"));
 var dbInstance = null;
-function getDb() {
-  if (!dbInstance) {
-    try {
-      dbInstance = new import_better_sqlite3.default(dbPath);
-    } catch (err) {
-      console.error("Failed to load better-sqlite3 database:", err);
+var sqliteState = {
+  driver: "none",
+  dbPath,
+  betterSqliteError: null,
+  nodeSqliteError: null,
+  initialized: false
+};
+function sanitizeSqlParams(params) {
+  return params.map((p) => {
+    if (p === void 0) return null;
+    if (typeof p === "boolean") return p ? 1 : 0;
+    return p;
+  });
+}
+function wrapNodeSqlite(syncDb) {
+  return {
+    exec(sql) {
+      return syncDb.exec(sql);
+    },
+    prepare(sql) {
+      const stmt = syncDb.prepare(sql);
       return {
-        prepare: () => ({
-          run: () => ({ changes: 0, lastInsertRowid: 0 }),
-          get: () => null,
-          all: () => []
-        }),
-        exec: () => {
+        run(...params) {
+          const info = stmt.run(...sanitizeSqlParams(params));
+          return {
+            changes: Number(info?.changes ?? 0),
+            lastInsertRowid: Number(info?.lastInsertRowid ?? 0)
+          };
+        },
+        get(...params) {
+          const row = stmt.get(...sanitizeSqlParams(params));
+          return row ? { ...row } : void 0;
+        },
+        all(...params) {
+          const rows = stmt.all(...sanitizeSqlParams(params)) || [];
+          return rows.map((r) => ({ ...r }));
         }
       };
+    },
+    close() {
+      syncDb.close();
     }
+  };
+}
+function getDb() {
+  if (dbInstance) {
+    return dbInstance;
   }
-  return dbInstance;
+  try {
+    const BetterSqlite3 = dynamicRequire("better-sqlite3");
+    const candidate = new BetterSqlite3(dbPath);
+    candidate.prepare("SELECT 1").get();
+    dbInstance = candidate;
+    sqliteState.driver = "better-sqlite3";
+    sqliteState.betterSqliteError = null;
+    return dbInstance;
+  } catch (err) {
+    sqliteState.betterSqliteError = err?.message || String(err);
+    console.warn("better-sqlite3 unavailable, trying built-in node:sqlite:", sqliteState.betterSqliteError);
+  }
+  try {
+    const nodeSqlite = dynamicRequire("node:sqlite");
+    if (nodeSqlite && typeof nodeSqlite.DatabaseSync === "function") {
+      const syncDb = new nodeSqlite.DatabaseSync(dbPath);
+      syncDb.prepare("SELECT 1").get();
+      dbInstance = wrapNodeSqlite(syncDb);
+      sqliteState.driver = "node:sqlite";
+      sqliteState.nodeSqliteError = null;
+      return dbInstance;
+    }
+    sqliteState.nodeSqliteError = "node:sqlite DatabaseSync is not available on this Node version.";
+  } catch (err) {
+    sqliteState.nodeSqliteError = err?.message || String(err);
+    console.error("Failed to open SQLite with node:sqlite:", sqliteState.nodeSqliteError);
+  }
+  throw new Error(
+    `SQLite unavailable (better-sqlite3: ${sqliteState.betterSqliteError || "n/a"}; node:sqlite: ${sqliteState.nodeSqliteError || "n/a"})`
+  );
+}
+function getSqliteDiagnostics() {
+  const exists = import_fs2.default.existsSync(dbPath);
+  const sizeBytes = exists ? import_fs2.default.statSync(dbPath).size : 0;
+  let logsCount = null;
+  let suppliersCount = null;
+  let queryError = null;
+  try {
+    const db = getDb();
+    const logsRow = db.prepare("SELECT COUNT(*) as c FROM pathao_api_logs").get();
+    const supRow = db.prepare("SELECT COUNT(*) as c FROM suppliers").get();
+    logsCount = Number(logsRow?.c ?? 0);
+    suppliersCount = Number(supRow?.c ?? 0);
+  } catch (err) {
+    queryError = err?.message || String(err);
+  }
+  return {
+    ok: queryError === null && sqliteState.driver !== "none",
+    driver: sqliteState.driver,
+    initialized: sqliteState.initialized,
+    dbExists: exists,
+    dbSizeBytes: sizeBytes,
+    dbPath,
+    appRoot: resolveAppRoot(),
+    cwd: process.cwd(),
+    nodeVersion: process.version,
+    logsCount,
+    suppliersCount,
+    betterSqliteError: sqliteState.betterSqliteError,
+    nodeSqliteError: sqliteState.nodeSqliteError,
+    queryError
+  };
 }
 function initSqliteDb() {
   try {
@@ -570,6 +708,7 @@ function initSqliteDb() {
       INSERT OR IGNORE INTO courier_configs (provider, api_key, secret_key, base_url, default_packaging_cost, sender_id)
       VALUES ('defaults', '', '', '', 0, 'SHAKHERHAT')
     `).run();
+    sqliteState.initialized = true;
     return db;
   } catch (e) {
     console.error("SQLite initialization notice:", e);
@@ -677,14 +816,13 @@ function buildUploadUrl(fileName) {
 }
 
 // src/server/utils/steadfastConfig.ts
-var import_fs = __toESM(require("fs"), 1);
-var import_path2 = __toESM(require("path"), 1);
+var import_fs3 = __toESM(require("fs"), 1);
 var import_dotenv2 = __toESM(require("dotenv"), 1);
 function readCurrentEnv() {
-  const envPath = import_path2.default.resolve(process.cwd(), ".env");
+  const envPath = resolveAppFile(".env");
   let currentEnv = { ...process.env };
-  if (import_fs.default.existsSync(envPath)) {
-    const parsed = import_dotenv2.default.parse(import_fs.default.readFileSync(envPath));
+  if (import_fs3.default.existsSync(envPath)) {
+    const parsed = import_dotenv2.default.parse(import_fs3.default.readFileSync(envPath));
     currentEnv = { ...currentEnv, ...parsed };
   }
   return currentEnv;
@@ -3194,18 +3332,17 @@ var orders_default = router;
 
 // src/server/api/settings.ts
 var import_express2 = __toESM(require("express"), 1);
-var import_fs2 = __toESM(require("fs"), 1);
-var import_path3 = __toESM(require("path"), 1);
+var import_fs4 = __toESM(require("fs"), 1);
 var import_dotenv3 = __toESM(require("dotenv"), 1);
 var router2 = import_express2.default.Router();
 function getEnvPath() {
-  return import_path3.default.resolve(process.cwd(), ".env");
+  return resolveAppFile(".env");
 }
 function updateEnvFile(updates) {
   const envPath = getEnvPath();
   let envContent = "";
-  if (import_fs2.default.existsSync(envPath)) {
-    envContent = import_fs2.default.readFileSync(envPath, "utf8");
+  if (import_fs4.default.existsSync(envPath)) {
+    envContent = import_fs4.default.readFileSync(envPath, "utf8");
   }
   for (const [key, value] of Object.entries(updates)) {
     const regex = new RegExp(`^${key}=.*$`, "m");
@@ -3219,7 +3356,7 @@ ${newLine}`;
     process.env[key] = value;
   }
   envContent = envContent.replace(/\n{2,}$/g, "\n");
-  import_fs2.default.writeFileSync(envPath, envContent, "utf8");
+  import_fs4.default.writeFileSync(envPath, envContent, "utf8");
 }
 async function logPathaoAction(action, status, details = "") {
   try {
@@ -3286,8 +3423,8 @@ router2.get("/credentials", async (req, res) => {
   try {
     const envPath = getEnvPath();
     let currentEnv = process.env;
-    if (import_fs2.default.existsSync(envPath)) {
-      const parsed = import_dotenv3.default.parse(import_fs2.default.readFileSync(envPath));
+    if (import_fs4.default.existsSync(envPath)) {
+      const parsed = import_dotenv3.default.parse(import_fs4.default.readFileSync(envPath));
       currentEnv = { ...process.env, ...parsed };
     }
     const is_sandbox_global = currentEnv.PATHAO_IS_SANDBOX === "true";
@@ -6531,7 +6668,15 @@ router9.get("/ping", async (_req, res) => {
     const response = await fetch(`${sf.baseUrl}/ping`, { method: "GET" });
     const data = await response.json();
     if (!response.ok || data?.status !== 200) {
+      try {
+        getDb().prepare("INSERT INTO pathao_api_logs (action, status, details) VALUES (?, ?, ?)").run("PING_STEADFAST_API", "ERROR", data?.message || `HTTP ${response.status}`);
+      } catch {
+      }
       return res.status(response.status || 502).json({ error: data?.message || "Steadfast ping failed", data });
+    }
+    try {
+      getDb().prepare("INSERT INTO pathao_api_logs (action, status, details) VALUES (?, ?, ?)").run("PING_STEADFAST_API", "SUCCESS", JSON.stringify(data));
+    } catch {
     }
     res.json({
       success: true,
@@ -6760,20 +6905,25 @@ async function startServer() {
   app.use("/api/customers", customers_default);
   app.use("/api/steadfast", steadfast_default);
   app.get("/api/health", (req, res) => {
-    res.json({ status: "ok" });
+    res.json({
+      status: "ok",
+      sqlite: getSqliteDiagnostics()
+    });
   });
-  const currentDir = typeof __dirname !== "undefined" ? __dirname : process.cwd();
+  const appRoot = resolveAppRoot();
+  const currentDir = typeof __dirname !== "undefined" ? __dirname : appRoot;
   const distCandidates = [
-    import_path4.default.join(process.cwd(), "dist"),
+    import_path3.default.join(appRoot, "dist"),
+    import_path3.default.join(process.cwd(), "dist"),
     currentDir,
-    import_path4.default.join(currentDir, "dist")
+    import_path3.default.join(currentDir, "dist")
   ];
-  const distPath = distCandidates.find((dir) => import_fs3.default.existsSync(import_path4.default.join(dir, "index.html"))) || import_path4.default.join(process.cwd(), "dist");
-  const isProduction = process.env.NODE_ENV === "production" || import_fs3.default.existsSync(import_path4.default.join(distPath, "index.html"));
+  const distPath = distCandidates.find((dir) => import_fs5.default.existsSync(import_path3.default.join(dir, "index.html"))) || import_path3.default.join(appRoot, "dist");
+  const isProduction = process.env.NODE_ENV === "production" || import_fs5.default.existsSync(import_path3.default.join(distPath, "index.html"));
   if (isProduction) {
     app.use(import_express10.default.static(distPath));
     app.get("*", (req, res) => {
-      res.sendFile(import_path4.default.join(distPath, "index.html"));
+      res.sendFile(import_path3.default.join(distPath, "index.html"));
     });
   } else {
     const { createServer: createViteServer } = await import("vite");

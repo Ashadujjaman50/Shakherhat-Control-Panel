@@ -74,7 +74,21 @@ router.get('/ping', async (_req, res) => {
     const response = await fetch(`${sf.baseUrl}/ping`, { method: 'GET' });
     const data: any = await response.json();
     if (!response.ok || data?.status !== 200) {
+      try {
+        getDb()
+          .prepare('INSERT INTO pathao_api_logs (action, status, details) VALUES (?, ?, ?)')
+          .run('PING_STEADFAST_API', 'ERROR', data?.message || `HTTP ${response.status}`);
+      } catch {
+        // Non-fatal log failure
+      }
       return res.status(response.status || 502).json({ error: data?.message || 'Steadfast ping failed', data });
+    }
+    try {
+      getDb()
+        .prepare('INSERT INTO pathao_api_logs (action, status, details) VALUES (?, ?, ?)')
+        .run('PING_STEADFAST_API', 'SUCCESS', JSON.stringify(data));
+    } catch {
+      // Non-fatal log failure
     }
     res.json({
       success: true,

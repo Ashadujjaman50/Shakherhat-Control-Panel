@@ -2,9 +2,10 @@ import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
 import { getDb } from '../sqlite.js';
+import { resolveAppFile } from './appPaths.js';
 
 export function readCurrentEnv(): Record<string, string | undefined> {
-  const envPath = path.resolve(process.cwd(), '.env');
+  const envPath = resolveAppFile('.env');
   let currentEnv: Record<string, string | undefined> = { ...process.env };
   if (fs.existsSync(envPath)) {
     const parsed = dotenv.parse(fs.readFileSync(envPath));
