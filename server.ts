@@ -2,7 +2,7 @@ import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import cookieParser from 'cookie-parser';
-import { initDb } from './src/server/db.js';
+import { getMysqlDiagnostics, initDb } from './src/server/db.js';
 import { getSqliteDiagnostics, initSqliteDb } from './src/server/sqlite.js';
 import { resolveAppRoot } from './src/server/utils/appPaths.js';
 import ordersRouter from './src/server/api/orders.js';
@@ -23,13 +23,12 @@ async function startServer() {
   app.use(express.json({ limit: '5mb' }));
   app.use(cookieParser());
 
-  // Initialize DB tables if they don't exist
+  // Initialize local SQLite synchronously; check MySQL in background so Passenger/lsnode never times out on startup
   try {
-    await initDb();
-    await initSqliteDb();
-    console.log('Database initialized successfully.');
+    initSqliteDb();
+    console.log('SQLite initialized successfully.');
   } catch (error) {
-    console.error('Failed to initialize database:', error);
+    console.error('Failed to initialize SQLite:', error);
   }
 
   // API Routes
@@ -47,6 +46,7 @@ async function startServer() {
     res.json({
       status: 'ok',
       sqlite: getSqliteDiagnostics(),
+      mysql: getMysqlDiagnostics(),
     });
   });
 
@@ -80,7 +80,12 @@ async function startServer() {
 
   app.listen(PORT, () => {
     console.log(`Server is running on ${PORT}`);
+    void initDb();
   });
 }
+
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled Promise Rejection:', reason);
+});
 
 startServer();

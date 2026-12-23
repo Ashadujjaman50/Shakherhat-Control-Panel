@@ -11,10 +11,24 @@ const pool = mysql.createPool({
   password: process.env.DB_PASSWORD,
   database: process.env.DB_DATABASE,
   timezone: '+06:00',
+  connectTimeout: 8000,
+  enableKeepAlive: true,
   waitForConnections: true,
   connectionLimit: 10,
   queueLimit: 0,
 });
+
+const mysqlState: {
+  ok: boolean | null;
+  error: string | null;
+  latencyMs: number | null;
+  lastCheckedAt: string | null;
+} = {
+  ok: null,
+  error: null,
+  latencyMs: null,
+  lastCheckedAt: null,
+};
 
 // Stored MySQL TIMESTAMP values (e.g. orders.created_at) hold Bangladesh (+06:00) wall-clock times under UTC session
 pool.on('connection', (connection) => {
@@ -26,16 +40,29 @@ pool.on('connection', (connection) => {
  * Strict project rule: never create new tables in MySQL; only write to `products`, `orders`, and `order_details`.
  */
 export async function initDb() {
+  const startedAt = Date.now();
   try {
     const connection = await pool.getConnection();
     try {
       await connection.ping();
+      mysqlState.ok = true;
+      mysqlState.error = null;
+      mysqlState.latencyMs = Date.now() - startedAt;
+      mysqlState.lastCheckedAt = new Date().toISOString();
     } finally {
       connection.release();
     }
   } catch (error: any) {
-    console.warn('MySQL database initialization notice:', error.message || error);
+    mysqlState.ok = false;
+    mysqlState.error = error?.code ? `${error.code}: ${error.message}` : (error?.message || String(error));
+    mysqlState.latencyMs = Date.now() - startedAt;
+    mysqlState.lastCheckedAt = new Date().toISOString();
+    console.warn('MySQL database initialization notice:', mysqlState.error);
   }
+}
+
+export function getMysqlDiagnostics() {
+  return { ...mysqlState };
 }
 
 export default pool;

@@ -82,24 +82,44 @@ var pool = import_promise.default.createPool({
   password: process.env.DB_PASSWORD,
   database: process.env.DB_DATABASE,
   timezone: "+06:00",
+  connectTimeout: 8e3,
+  enableKeepAlive: true,
   waitForConnections: true,
   connectionLimit: 10,
   queueLimit: 0
 });
+var mysqlState = {
+  ok: null,
+  error: null,
+  latencyMs: null,
+  lastCheckedAt: null
+};
 pool.on("connection", (connection) => {
   connection.query("SET time_zone = '+00:00'");
 });
 async function initDb() {
+  const startedAt = Date.now();
   try {
     const connection = await pool.getConnection();
     try {
       await connection.ping();
+      mysqlState.ok = true;
+      mysqlState.error = null;
+      mysqlState.latencyMs = Date.now() - startedAt;
+      mysqlState.lastCheckedAt = (/* @__PURE__ */ new Date()).toISOString();
     } finally {
       connection.release();
     }
   } catch (error) {
-    console.warn("MySQL database initialization notice:", error.message || error);
+    mysqlState.ok = false;
+    mysqlState.error = error?.code ? `${error.code}: ${error.message}` : error?.message || String(error);
+    mysqlState.latencyMs = Date.now() - startedAt;
+    mysqlState.lastCheckedAt = (/* @__PURE__ */ new Date()).toISOString();
+    console.warn("MySQL database initialization notice:", mysqlState.error);
   }
+}
+function getMysqlDiagnostics() {
+  return { ...mysqlState };
 }
 var db_default = pool;
 
@@ -158,32 +178,44 @@ function getDb() {
   if (dbInstance) {
     return dbInstance;
   }
-  try {
-    const BetterSqlite3 = dynamicRequire("better-sqlite3");
-    const candidate = new BetterSqlite3(dbPath);
-    candidate.prepare("SELECT 1").get();
-    dbInstance = candidate;
-    sqliteState.driver = "better-sqlite3";
-    sqliteState.betterSqliteError = null;
-    return dbInstance;
-  } catch (err) {
-    sqliteState.betterSqliteError = err?.message || String(err);
-    console.warn("better-sqlite3 unavailable, trying built-in node:sqlite:", sqliteState.betterSqliteError);
-  }
-  try {
-    const nodeSqlite = dynamicRequire("node:sqlite");
-    if (nodeSqlite && typeof nodeSqlite.DatabaseSync === "function") {
-      const syncDb = new nodeSqlite.DatabaseSync(dbPath);
-      syncDb.prepare("SELECT 1").get();
-      dbInstance = wrapNodeSqlite(syncDb);
-      sqliteState.driver = "node:sqlite";
-      sqliteState.nodeSqliteError = null;
-      return dbInstance;
+  const tryNodeSqlite = () => {
+    try {
+      const nodeSqlite = dynamicRequire("node:sqlite");
+      if (nodeSqlite && typeof nodeSqlite.DatabaseSync === "function") {
+        const syncDb = new nodeSqlite.DatabaseSync(dbPath);
+        syncDb.exec("PRAGMA busy_timeout = 5000;");
+        syncDb.prepare("SELECT 1").get();
+        dbInstance = wrapNodeSqlite(syncDb);
+        sqliteState.driver = "node:sqlite";
+        sqliteState.nodeSqliteError = null;
+        return dbInstance;
+      }
+      sqliteState.nodeSqliteError = "node:sqlite DatabaseSync is not available on this Node version.";
+    } catch (err) {
+      sqliteState.nodeSqliteError = err?.message || String(err);
+      console.error("Failed to open SQLite with node:sqlite:", sqliteState.nodeSqliteError);
     }
-    sqliteState.nodeSqliteError = "node:sqlite DatabaseSync is not available on this Node version.";
-  } catch (err) {
-    sqliteState.nodeSqliteError = err?.message || String(err);
-    console.error("Failed to open SQLite with node:sqlite:", sqliteState.nodeSqliteError);
+    return null;
+  };
+  const tryBetterSqlite = () => {
+    try {
+      const BetterSqlite3 = dynamicRequire("better-sqlite3");
+      const candidate = new BetterSqlite3(dbPath);
+      candidate.exec("PRAGMA busy_timeout = 5000;");
+      candidate.prepare("SELECT 1").get();
+      dbInstance = candidate;
+      sqliteState.driver = "better-sqlite3";
+      sqliteState.betterSqliteError = null;
+      return dbInstance;
+    } catch (err) {
+      sqliteState.betterSqliteError = err?.message || String(err);
+      console.warn("better-sqlite3 unavailable, trying built-in node:sqlite:", sqliteState.betterSqliteError);
+    }
+    return null;
+  };
+  const opened = process.platform === "linux" ? tryNodeSqlite() || tryBetterSqlite() : tryBetterSqlite() || tryNodeSqlite();
+  if (opened) {
+    return opened;
   }
   throw new Error(
     `SQLite unavailable (better-sqlite3: ${sqliteState.betterSqliteError || "n/a"}; node:sqlite: ${sqliteState.nodeSqliteError || "n/a"})`
@@ -6889,11 +6921,10 @@ async function startServer() {
   app.use(import_express10.default.json({ limit: "5mb" }));
   app.use((0, import_cookie_parser.default)());
   try {
-    await initDb();
-    await initSqliteDb();
-    console.log("Database initialized successfully.");
+    initSqliteDb();
+    console.log("SQLite initialized successfully.");
   } catch (error) {
-    console.error("Failed to initialize database:", error);
+    console.error("Failed to initialize SQLite:", error);
   }
   app.use("/api/orders", orders_default);
   app.use("/api/settings", settings_default);
@@ -6907,7 +6938,8 @@ async function startServer() {
   app.get("/api/health", (req, res) => {
     res.json({
       status: "ok",
-      sqlite: getSqliteDiagnostics()
+      sqlite: getSqliteDiagnostics(),
+      mysql: getMysqlDiagnostics()
     });
   });
   const appRoot = resolveAppRoot();
@@ -6935,7 +6967,11 @@ async function startServer() {
   }
   app.listen(PORT, () => {
     console.log(`Server is running on ${PORT}`);
+    void initDb();
   });
 }
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled Promise Rejection:", reason);
+});
 startServer();
 //# sourceMappingURL=server.cjs.map

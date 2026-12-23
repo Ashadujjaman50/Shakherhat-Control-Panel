@@ -68,35 +68,51 @@ export function getDb() {
     return dbInstance;
   }
 
-  // 1. Prefer native better-sqlite3 when binary loads cleanly on this host
-  try {
-    const BetterSqlite3 = dynamicRequire('better-sqlite3');
-    const candidate = new BetterSqlite3(dbPath);
-    candidate.prepare('SELECT 1').get();
-    dbInstance = candidate;
-    sqliteState.driver = 'better-sqlite3';
-    sqliteState.betterSqliteError = null;
-    return dbInstance;
-  } catch (err: any) {
-    sqliteState.betterSqliteError = err?.message || String(err);
-    console.warn('better-sqlite3 unavailable, trying built-in node:sqlite:', sqliteState.betterSqliteError);
-  }
-
-  // 2. Fallback to built-in Node.js SQLite (available without native compilation in Node >= 22.5)
-  try {
-    const nodeSqlite = dynamicRequire('node:sqlite');
-    if (nodeSqlite && typeof nodeSqlite.DatabaseSync === 'function') {
-      const syncDb = new nodeSqlite.DatabaseSync(dbPath);
-      syncDb.prepare('SELECT 1').get();
-      dbInstance = wrapNodeSqlite(syncDb);
-      sqliteState.driver = 'node:sqlite';
-      sqliteState.nodeSqliteError = null;
-      return dbInstance;
+  const tryNodeSqlite = () => {
+    try {
+      const nodeSqlite = dynamicRequire('node:sqlite');
+      if (nodeSqlite && typeof nodeSqlite.DatabaseSync === 'function') {
+        const syncDb = new nodeSqlite.DatabaseSync(dbPath);
+        syncDb.exec('PRAGMA busy_timeout = 5000;');
+        syncDb.prepare('SELECT 1').get();
+        dbInstance = wrapNodeSqlite(syncDb);
+        sqliteState.driver = 'node:sqlite';
+        sqliteState.nodeSqliteError = null;
+        return dbInstance;
+      }
+      sqliteState.nodeSqliteError = 'node:sqlite DatabaseSync is not available on this Node version.';
+    } catch (err: any) {
+      sqliteState.nodeSqliteError = err?.message || String(err);
+      console.error('Failed to open SQLite with node:sqlite:', sqliteState.nodeSqliteError);
     }
-    sqliteState.nodeSqliteError = 'node:sqlite DatabaseSync is not available on this Node version.';
-  } catch (err: any) {
-    sqliteState.nodeSqliteError = err?.message || String(err);
-    console.error('Failed to open SQLite with node:sqlite:', sqliteState.nodeSqliteError);
+    return null;
+  };
+
+  const tryBetterSqlite = () => {
+    try {
+      const BetterSqlite3 = dynamicRequire('better-sqlite3');
+      const candidate = new BetterSqlite3(dbPath);
+      candidate.exec('PRAGMA busy_timeout = 5000;');
+      candidate.prepare('SELECT 1').get();
+      dbInstance = candidate;
+      sqliteState.driver = 'better-sqlite3';
+      sqliteState.betterSqliteError = null;
+      return dbInstance;
+    } catch (err: any) {
+      sqliteState.betterSqliteError = err?.message || String(err);
+      console.warn('better-sqlite3 unavailable, trying built-in node:sqlite:', sqliteState.betterSqliteError);
+    }
+    return null;
+  };
+
+  // On Linux hosts (e.g. CloudLinux/cPanel with Node 22+), prefer built-in node:sqlite to avoid GLIBC addon failures
+  const opened =
+    process.platform === 'linux'
+      ? tryNodeSqlite() || tryBetterSqlite()
+      : tryBetterSqlite() || tryNodeSqlite();
+
+  if (opened) {
+    return opened;
   }
 
   throw new Error(
