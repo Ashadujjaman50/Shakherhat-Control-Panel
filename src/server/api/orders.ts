@@ -201,7 +201,7 @@ function sanitizeSteadfastText(value: string, maxLen: number): string {
 
 function isSteadfastPartialReturnStatus(rawStatus: any): boolean {
   const norm = String(rawStatus || '').trim().replace(/[\s_()-]+/g, ' ').toLowerCase();
-  return norm.startsWith('partial delivered return');
+  return norm.includes('partial');
 }
 
 function mapSteadfastStatus(rawStatus: string): {
@@ -403,7 +403,7 @@ function mapCourierStatus(currentOrder: any, apiResponse: any) {
 // GET all orders from MySQL database
 router.get('/', async (req, res) => {
   try {
-    const [rows] = await pool.query(`SELECT ${ORDER_COLUMNS} FROM \`orders\` ORDER BY created_at DESC`);
+    const [rows] = await pool.query(`SELECT ${ORDER_COLUMNS} FROM \`orders\` ORDER BY id DESC`);
     return res.json({ data: rows, total: (rows as any[]).length });
   } catch (error: any) {
     console.error("Error fetching orders from MySQL database:", error);
@@ -585,6 +585,20 @@ router.get('/:id', async (req, res) => {
   } catch (error: any) {
     console.error("Error fetching order by ID from MySQL database:", error);
     res.status(404).json({ error: error.message || "Order not found in database" });
+  }
+});
+
+// Mark order as viewed in MySQL (`orders.viewed = 1`) when opened on the Order Detail page
+router.post('/:id/mark-viewed', async (req, res) => {
+  try {
+    const orderId = req.params.id;
+    const order = await fetchOrder(pool, orderId);
+    if (Number(order.viewed) !== 1) {
+      await pool.query('UPDATE `orders` SET `viewed` = 1 WHERE `id` = ?', [order.id]);
+    }
+    res.json({ success: true, id: order.id, viewed: 1 });
+  } catch (error: any) {
+    res.status(404).json({ error: error.message || 'Order not found in database' });
   }
 });
 
@@ -1828,6 +1842,11 @@ router.put('/:id/steadfast-status', async (req, res) => {
       const deliveryCharge = hasDeliveryChargeOverride
         ? Math.max(0, Number(partialResolution.delivery_charge) || 0)
         : previousShippingTotal;
+      const hasDiscountOverride =
+        partialResolution.discount !== undefined &&
+        partialResolution.discount !== null &&
+        String(partialResolution.discount).trim() !== '';
+      const discountOverride = hasDiscountOverride ? Math.max(0, Number(partialResolution.discount) || 0) : null;
 
       const db = getDb();
       const now = getCurrentDateTime();
@@ -1877,8 +1896,9 @@ router.put('/:id/steadfast-status', async (req, res) => {
         let newGrossTotal = 0;
         let keptItemCouponTotal = 0;
         for (const k of keptIncomingPayload) {
+          const itemCoupon = discountOverride !== null ? 0 : k.coupon_discount;
           newGrossTotal += k.line_total + k.shipping_cost + k.tax;
-          keptItemCouponTotal += k.coupon_discount;
+          keptItemCouponTotal += itemCoupon;
           await connection.query(
             `UPDATE \`order_details\`
              SET \`price\` = ?, \`shipping_cost\` = ?, \`tax\` = ?, \`coupon_discount\` = ?, \`quantity\` = ?, \`delivery_status\` = 'delivered', \`payment_status\` = ?, \`updated_at\` = ?
@@ -1887,7 +1907,7 @@ router.put('/:id/steadfast-status', async (req, res) => {
               k.line_total,
               k.shipping_cost,
               k.tax,
-              k.coupon_discount,
+              itemCoupon,
               k.quantity,
               targetPaymentStatus,
               now,
@@ -1900,9 +1920,11 @@ router.put('/:id/steadfast-status', async (req, res) => {
         const existingItemCouponTotal = existingRows.reduce((s: number, r: any) => s + (Number(r.coupon_discount) || 0), 0);
         const orderCoupon = Number(order.coupon_discount) || 0;
         const effectiveDiscount =
-          existingItemCouponTotal > 0
-            ? keptItemCouponTotal
-            : orderCoupon;
+          discountOverride !== null
+            ? discountOverride
+            : existingItemCouponTotal > 0
+              ? keptItemCouponTotal
+              : orderCoupon;
         const newGrandTotal = Math.max(0, Math.round((newGrossTotal - effectiveDiscount) * 100) / 100);
 
         const newDatesJson = mergeDeliveryHistory(order.delivery_status_update_datetime, { delivered: now });
@@ -1915,6 +1937,9 @@ router.put('/:id/steadfast-status', async (req, res) => {
           grand_total: newGrandTotal,
           delivery_status_update_datetime: newDatesJson,
         };
+        if (discountOverride !== null) {
+          orderUpdates.coupon_discount = effectiveDiscount;
+        }
         if (markPaid) {
           orderUpdates.payment_status = 'paid';
         }
@@ -1963,6 +1988,14 @@ router.put('/:id/steadfast-status', async (req, res) => {
 
       // Return-all with delivery charge only: keep all products in MySQL order_details untouched, only update statuses + restore stock + save delivery charge
       const { mapped, newDatesJson } = await commitSteadfastStatusUpdate(connection, order, rawStatus, cid, tracking);
+      if (mapped.delivery_status !== 'cancelled') {
+        await updateDatabase(connection, order.id, { delivery_status: 'cancelled' });
+        await connection.query(
+          'UPDATE `order_details` SET `delivery_status` = ?, `updated_at` = ? WHERE `order_id` = ?',
+          ['cancelled', now, order.id]
+        );
+        mapped.delivery_status = 'cancelled';
+      }
       let stockResult = { restored: false, alreadyRestored: false, restoredItems: [] as { product_id: number; qty: number }[] };
       if (restoreStock) {
         stockResult = await restoreOrderStockIfNeeded(connection, order.id);

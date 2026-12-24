@@ -376,6 +376,7 @@ router.get('/steadfast', (req, res) => {
         default_packaging_cost: def?.default_packaging_cost ?? 15,
         sms_gateway_url: sms.baseUrl,
         sms_sender_id: sms.senderId,
+        sms_api_key: sms.apiKey,
         has_sms_api_key: Boolean(sms.apiKey),
       },
     });
@@ -502,6 +503,22 @@ router.post('/test-steadfast', async (req, res) => {
   }
 });
 
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 15000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new Error(`SMS Gateway timed out after ${Math.round(timeoutMs / 1000)}s (${url} did not respond).`);
+    }
+    const code = err?.cause?.code || err?.code;
+    throw new Error(code ? `${err.message || 'Network error'} (${code})` : (err?.message || 'Failed to connect to SMS Gateway.'));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 router.post('/test-sms', async (req, res) => {
   try {
     const sms = getSmsGatewayCredentials();
@@ -509,17 +526,75 @@ router.post('/test-sms', async (req, res) => {
     const baseUrl = rawUrl || sms.baseUrl || 'https://api.shakherhat.com';
     const rawKey = req.body?.api_key && req.body.api_key !== '********' ? String(req.body.api_key).trim() : '';
     const apiKey = rawKey || sms.apiKey;
+    const rawReceiver = String(req.body?.receiver_number || '').trim();
 
     if (!apiKey) {
       throw new Error('Missing SMS API Key in .env. Please save it first.');
     }
 
-    const response = await fetch(baseUrl, {
-      method: 'GET',
-      headers: {
-        'X-API-KEY': apiKey,
+    if (rawReceiver) {
+      const digits = rawReceiver.replace(/\D/g, '');
+      const formattedMobile =
+        digits.startsWith('8801') && digits.length === 13
+          ? digits
+          : digits.startsWith('01') && digits.length === 11
+            ? `88${digits}`
+            : digits.startsWith('1') && digits.length === 10
+              ? `880${digits}`
+              : digits;
+      if (formattedMobile.length < 11) {
+        throw new Error('Please enter a valid receiver mobile number (e.g. 017XXXXXXXX).');
+      }
+
+      const endpoint = baseUrl.endsWith('/sms/sendSms') ? baseUrl : `${baseUrl}/sms/sendSms`;
+      const response = await fetchWithTimeout(
+        endpoint,
+        {
+          method: 'POST',
+          headers: {
+            'X-API-KEY': apiKey,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            MobileNumber: formattedMobile,
+            Message: 'Test SMS from Shakherhat Control Panel.',
+          }),
+        },
+        15000
+      );
+      const rawText = await response.text();
+      let parsed: any = rawText;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        // Keep raw text
+      }
+
+      if (!response.ok || (typeof parsed === 'object' && parsed?.success === false)) {
+        const errMsg = typeof parsed === 'object' && parsed?.message ? parsed.message : rawText || `HTTP ${response.status}`;
+        throw new Error(`SMS API error (HTTP ${response.status}): ${errMsg}`);
+      }
+
+      const trackingId = typeof parsed === 'object' ? parsed?.data?.tracking_id : '';
+      const details = `Test SMS sent to ${formattedMobile}${trackingId ? ` | Tracking: ${trackingId}` : ''}`;
+      await logPathaoAction('TEST_SMS_API', 'SUCCESS', details);
+      return res.json({
+        success: true,
+        message: `Test SMS sent to ${formattedMobile}!`,
+        data: parsed,
+      });
+    }
+
+    const response = await fetchWithTimeout(
+      baseUrl,
+      {
+        method: 'GET',
+        headers: {
+          'X-API-KEY': apiKey,
+        },
       },
-    });
+      15000
+    );
     const rawText = await response.text();
     let parsed: any = rawText;
     try {
@@ -530,7 +605,7 @@ router.post('/test-sms', async (req, res) => {
 
     if (!response.ok) {
       const errMsg = typeof parsed === 'object' && parsed?.message ? parsed.message : rawText || `HTTP ${response.status}`;
-      throw new Error(errMsg);
+      throw new Error(`SMS API error (HTTP ${response.status}): ${errMsg}`);
     }
 
     const details = typeof parsed === 'string' ? parsed : JSON.stringify(parsed);

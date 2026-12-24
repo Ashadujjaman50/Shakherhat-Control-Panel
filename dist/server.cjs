@@ -774,11 +774,28 @@ var import_express = __toESM(require("express"), 1);
 function pad2(n) {
   return String(n).padStart(2, "0");
 }
+var DHAKA_OFFSET_MS = 6 * 60 * 60 * 1e3;
+function getDhakaParts(date = /* @__PURE__ */ new Date()) {
+  const shifted = new Date(date.getTime() + DHAKA_OFFSET_MS);
+  return {
+    year: shifted.getUTCFullYear(),
+    month: shifted.getUTCMonth() + 1,
+    day: shifted.getUTCDate(),
+    hours: shifted.getUTCHours(),
+    minutes: shifted.getUTCMinutes(),
+    seconds: shifted.getUTCSeconds()
+  };
+}
 function getLocalDateString(date = /* @__PURE__ */ new Date()) {
-  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+  const p = getDhakaParts(date);
+  return `${p.year}-${pad2(p.month)}-${pad2(p.day)}`;
 }
 function getCurrentDateTime(date = /* @__PURE__ */ new Date()) {
-  return `${getLocalDateString(date)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+  const p = getDhakaParts(date);
+  return `${p.year}-${pad2(p.month)}-${pad2(p.day)} ${pad2(p.hours)}:${pad2(p.minutes)}:${pad2(p.seconds)}`;
+}
+function encodePhpJson(value) {
+  return JSON.stringify(value).replace(/[\u007f-\uffff]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`).replace(/\//g, "\\/");
 }
 function parseLocalDateInput(dateStr, endOfDay = false) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || "").trim());
@@ -1133,7 +1150,7 @@ function sanitizeSteadfastText(value, maxLen) {
 }
 function isSteadfastPartialReturnStatus(rawStatus) {
   const norm = String(rawStatus || "").trim().replace(/[\s_()-]+/g, " ").toLowerCase();
-  return norm.startsWith("partial delivered return");
+  return norm.includes("partial");
 }
 function mapSteadfastStatus(rawStatus) {
   const s = String(rawStatus || "").trim().toLowerCase();
@@ -1296,7 +1313,7 @@ function mapCourierStatus(currentOrder, apiResponse) {
 }
 router.get("/", async (req, res) => {
   try {
-    const [rows] = await db_default.query(`SELECT ${ORDER_COLUMNS} FROM \`orders\` ORDER BY created_at DESC`);
+    const [rows] = await db_default.query(`SELECT ${ORDER_COLUMNS} FROM \`orders\` ORDER BY id DESC`);
     return res.json({ data: rows, total: rows.length });
   } catch (error) {
     console.error("Error fetching orders from MySQL database:", error);
@@ -1450,6 +1467,18 @@ router.get("/:id", async (req, res) => {
     return res.json(row);
   } catch (error) {
     console.error("Error fetching order by ID from MySQL database:", error);
+    res.status(404).json({ error: error.message || "Order not found in database" });
+  }
+});
+router.post("/:id/mark-viewed", async (req, res) => {
+  try {
+    const orderId = req.params.id;
+    const order = await fetchOrder(db_default, orderId);
+    if (Number(order.viewed) !== 1) {
+      await db_default.query("UPDATE `orders` SET `viewed` = 1 WHERE `id` = ?", [order.id]);
+    }
+    res.json({ success: true, id: order.id, viewed: 1 });
+  } catch (error) {
     res.status(404).json({ error: error.message || "Order not found in database" });
   }
 });
@@ -2442,6 +2471,8 @@ router.put("/:id/steadfast-status", async (req, res) => {
       const previousShippingTotal = existingRows.reduce((sum, r) => sum + (Number(r.shipping_cost) || 0), 0);
       const hasDeliveryChargeOverride = partialResolution.delivery_charge !== void 0 && partialResolution.delivery_charge !== null && String(partialResolution.delivery_charge).trim() !== "";
       const deliveryCharge = hasDeliveryChargeOverride ? Math.max(0, Number(partialResolution.delivery_charge) || 0) : previousShippingTotal;
+      const hasDiscountOverride = partialResolution.discount !== void 0 && partialResolution.discount !== null && String(partialResolution.discount).trim() !== "";
+      const discountOverride = hasDiscountOverride ? Math.max(0, Number(partialResolution.discount) || 0) : null;
       const db = getDb();
       const now = getCurrentDateTime();
       if (isPartialDelivery) {
@@ -2482,8 +2513,9 @@ router.put("/:id/steadfast-status", async (req, res) => {
         let newGrossTotal = 0;
         let keptItemCouponTotal = 0;
         for (const k of keptIncomingPayload) {
+          const itemCoupon = discountOverride !== null ? 0 : k.coupon_discount;
           newGrossTotal += k.line_total + k.shipping_cost + k.tax;
-          keptItemCouponTotal += k.coupon_discount;
+          keptItemCouponTotal += itemCoupon;
           await connection.query(
             `UPDATE \`order_details\`
              SET \`price\` = ?, \`shipping_cost\` = ?, \`tax\` = ?, \`coupon_discount\` = ?, \`quantity\` = ?, \`delivery_status\` = 'delivered', \`payment_status\` = ?, \`updated_at\` = ?
@@ -2492,7 +2524,7 @@ router.put("/:id/steadfast-status", async (req, res) => {
               k.line_total,
               k.shipping_cost,
               k.tax,
-              k.coupon_discount,
+              itemCoupon,
               k.quantity,
               targetPaymentStatus,
               now,
@@ -2503,7 +2535,7 @@ router.put("/:id/steadfast-status", async (req, res) => {
         }
         const existingItemCouponTotal = existingRows.reduce((s, r) => s + (Number(r.coupon_discount) || 0), 0);
         const orderCoupon = Number(order.coupon_discount) || 0;
-        const effectiveDiscount = existingItemCouponTotal > 0 ? keptItemCouponTotal : orderCoupon;
+        const effectiveDiscount = discountOverride !== null ? discountOverride : existingItemCouponTotal > 0 ? keptItemCouponTotal : orderCoupon;
         const newGrandTotal = Math.max(0, Math.round((newGrossTotal - effectiveDiscount) * 100) / 100);
         const newDatesJson3 = mergeDeliveryHistory(order.delivery_status_update_datetime, { delivered: now });
         const orderUpdates = {
@@ -2515,6 +2547,9 @@ router.put("/:id/steadfast-status", async (req, res) => {
           grand_total: newGrandTotal,
           delivery_status_update_datetime: newDatesJson3
         };
+        if (discountOverride !== null) {
+          orderUpdates.coupon_discount = effectiveDiscount;
+        }
         if (markPaid) {
           orderUpdates.payment_status = "paid";
         }
@@ -2556,6 +2591,14 @@ router.put("/:id/steadfast-status", async (req, res) => {
         });
       }
       const { mapped: mapped2, newDatesJson: newDatesJson2 } = await commitSteadfastStatusUpdate(connection, order, rawStatus, cid, tracking);
+      if (mapped2.delivery_status !== "cancelled") {
+        await updateDatabase(connection, order.id, { delivery_status: "cancelled" });
+        await connection.query(
+          "UPDATE `order_details` SET `delivery_status` = ?, `updated_at` = ? WHERE `order_id` = ?",
+          ["cancelled", now, order.id]
+        );
+        mapped2.delivery_status = "cancelled";
+      }
       let stockResult2 = { restored: false, alreadyRestored: false, restoredItems: [] };
       if (restoreStock) {
         stockResult2 = await restoreOrderStockIfNeeded(connection, order.id);
@@ -3716,6 +3759,7 @@ router2.get("/steadfast", (req, res) => {
         default_packaging_cost: def?.default_packaging_cost ?? 15,
         sms_gateway_url: sms.baseUrl,
         sms_sender_id: sms.senderId,
+        sms_api_key: sms.apiKey,
         has_sms_api_key: Boolean(sms.apiKey)
       }
     });
@@ -3814,6 +3858,21 @@ router2.post("/test-steadfast", async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
+async function fetchWithTimeout(url, init, timeoutMs = 15e3) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      throw new Error(`SMS Gateway timed out after ${Math.round(timeoutMs / 1e3)}s (${url} did not respond).`);
+    }
+    const code = err?.cause?.code || err?.code;
+    throw new Error(code ? `${err.message || "Network error"} (${code})` : err?.message || "Failed to connect to SMS Gateway.");
+  } finally {
+    clearTimeout(timer);
+  }
+}
 router2.post("/test-sms", async (req, res) => {
   try {
     const sms = getSmsGatewayCredentials();
@@ -3821,15 +3880,61 @@ router2.post("/test-sms", async (req, res) => {
     const baseUrl = rawUrl || sms.baseUrl || "https://api.shakherhat.com";
     const rawKey = req.body?.api_key && req.body.api_key !== "********" ? String(req.body.api_key).trim() : "";
     const apiKey = rawKey || sms.apiKey;
+    const rawReceiver = String(req.body?.receiver_number || "").trim();
     if (!apiKey) {
       throw new Error("Missing SMS API Key in .env. Please save it first.");
     }
-    const response = await fetch(baseUrl, {
-      method: "GET",
-      headers: {
-        "X-API-KEY": apiKey
+    if (rawReceiver) {
+      const digits = rawReceiver.replace(/\D/g, "");
+      const formattedMobile = digits.startsWith("8801") && digits.length === 13 ? digits : digits.startsWith("01") && digits.length === 11 ? `88${digits}` : digits.startsWith("1") && digits.length === 10 ? `880${digits}` : digits;
+      if (formattedMobile.length < 11) {
+        throw new Error("Please enter a valid receiver mobile number (e.g. 017XXXXXXXX).");
       }
-    });
+      const endpoint = baseUrl.endsWith("/sms/sendSms") ? baseUrl : `${baseUrl}/sms/sendSms`;
+      const response2 = await fetchWithTimeout(
+        endpoint,
+        {
+          method: "POST",
+          headers: {
+            "X-API-KEY": apiKey,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            MobileNumber: formattedMobile,
+            Message: "Test SMS from Shakherhat Control Panel."
+          })
+        },
+        15e3
+      );
+      const rawText2 = await response2.text();
+      let parsed2 = rawText2;
+      try {
+        parsed2 = JSON.parse(rawText2);
+      } catch {
+      }
+      if (!response2.ok || typeof parsed2 === "object" && parsed2?.success === false) {
+        const errMsg = typeof parsed2 === "object" && parsed2?.message ? parsed2.message : rawText2 || `HTTP ${response2.status}`;
+        throw new Error(`SMS API error (HTTP ${response2.status}): ${errMsg}`);
+      }
+      const trackingId = typeof parsed2 === "object" ? parsed2?.data?.tracking_id : "";
+      const details2 = `Test SMS sent to ${formattedMobile}${trackingId ? ` | Tracking: ${trackingId}` : ""}`;
+      await logPathaoAction("TEST_SMS_API", "SUCCESS", details2);
+      return res.json({
+        success: true,
+        message: `Test SMS sent to ${formattedMobile}!`,
+        data: parsed2
+      });
+    }
+    const response = await fetchWithTimeout(
+      baseUrl,
+      {
+        method: "GET",
+        headers: {
+          "X-API-KEY": apiKey
+        }
+      },
+      15e3
+    );
     const rawText = await response.text();
     let parsed = rawText;
     try {
@@ -3838,7 +3943,7 @@ router2.post("/test-sms", async (req, res) => {
     }
     if (!response.ok) {
       const errMsg = typeof parsed === "object" && parsed?.message ? parsed.message : rawText || `HTTP ${response.status}`;
-      throw new Error(errMsg);
+      throw new Error(`SMS API error (HTTP ${response.status}): ${errMsg}`);
     }
     const details = typeof parsed === "string" ? parsed : JSON.stringify(parsed);
     await logPathaoAction("TEST_SMS_API", "SUCCESS", details || "SMS Gateway API connected.");
@@ -4370,15 +4475,15 @@ router4.post("/orders", async (req, res) => {
     const discountNum = Math.max(0, Number(discount) || 0);
     const shippingNum = Math.max(0, Number(shipping_cost) || 0);
     const grandTotal = Math.max(0, itemsSubtotal - discountNum + shippingNum);
-    const shippingAddressJson = JSON.stringify({
-      name: customer.name,
+    const shippingAddressJson = encodePhpJson({
+      name: String(customer.name || "").trim(),
       email: customer.email || "",
-      address: customer.address || "POS Counter",
+      address: String(customer.address || "POS Counter").trim(),
       country: "Bangladesh",
       state: customer.city || "",
       city: customer.city || "",
       postal_code: "",
-      phone: customer.phone
+      phone: String(customer.phone || "").trim()
     });
     const isRegisteredCustomer = Boolean(customer.is_registered || customer.user_id);
     const rawSource = String(order_source || "").trim().toLowerCase();
@@ -6471,17 +6576,30 @@ async function sendSingleShakherhatSms(mobileNumber, message) {
     throw new Error("Missing SMS_API_KEY in .env.");
   }
   const endpoint = smsCfg.baseUrl.endsWith("/sms/sendSms") ? smsCfg.baseUrl : `${smsCfg.baseUrl}/sms/sendSms`;
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "X-API-KEY": smsCfg.apiKey,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      MobileNumber: formatBdMobileForSms(mobileNumber),
-      Message: message
-    })
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15e3);
+  let response;
+  try {
+    response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "X-API-KEY": smsCfg.apiKey,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        MobileNumber: formatBdMobileForSms(mobileNumber),
+        Message: message
+      }),
+      signal: controller.signal
+    });
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      throw new Error(`SMS Gateway timed out after 15s (${endpoint} did not respond).`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
   const data = await response.json();
   if (!response.ok || data?.success === false) {
     throw new Error(data?.message || `HTTP ${response.status}`);

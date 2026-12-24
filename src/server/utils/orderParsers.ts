@@ -2,14 +2,37 @@ function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
-/** Returns local calendar date (`YYYY-MM-DD`) in the server's local timezone. */
-export function getLocalDateString(date: Date = new Date()): string {
-  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+const DHAKA_OFFSET_MS = 6 * 60 * 60 * 1000;
+
+function getDhakaParts(date: Date = new Date()) {
+  const shifted = new Date(date.getTime() + DHAKA_OFFSET_MS);
+  return {
+    year: shifted.getUTCFullYear(),
+    month: shifted.getUTCMonth() + 1,
+    day: shifted.getUTCDate(),
+    hours: shifted.getUTCHours(),
+    minutes: shifted.getUTCMinutes(),
+    seconds: shifted.getUTCSeconds(),
+  };
 }
 
-/** Returns local datetime (`YYYY-MM-DD HH:mm:ss`) for MySQL timestamps. */
+/** Returns calendar date (`YYYY-MM-DD`) in Bangladesh Standard Time (Asia/Dhaka, UTC+06:00). */
+export function getLocalDateString(date: Date = new Date()): string {
+  const p = getDhakaParts(date);
+  return `${p.year}-${pad2(p.month)}-${pad2(p.day)}`;
+}
+
+/** Returns datetime (`YYYY-MM-DD HH:mm:ss`) in Bangladesh Standard Time (Asia/Dhaka, UTC+06:00) for MySQL timestamps. */
 export function getCurrentDateTime(date: Date = new Date()): string {
-  return `${getLocalDateString(date)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+  const p = getDhakaParts(date);
+  return `${p.year}-${pad2(p.month)}-${pad2(p.day)} ${pad2(p.hours)}:${pad2(p.minutes)}:${pad2(p.seconds)}`;
+}
+
+/** Serializes JSON matching PHP's default json_encode() (\uXXXX Unicode escaping + \/ slash escaping). */
+export function encodePhpJson(value: any): string {
+  return JSON.stringify(value)
+    .replace(/[\u007f-\uffff]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)
+    .replace(/\//g, '\\/');
 }
 
 /** Parses a `YYYY-MM-DD` input string in local time rather than UTC midnight. */

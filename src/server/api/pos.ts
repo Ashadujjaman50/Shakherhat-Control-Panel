@@ -1,7 +1,7 @@
 import express from 'express';
 import pool from '../db.js';
 import { getDb } from '../sqlite.js';
-import { buildUploadUrl, getCurrentDateTime, getLocalDateString, normalizePhone, parseShippingJson } from '../utils/orderParsers.js';
+import { buildUploadUrl, encodePhpJson, getCurrentDateTime, getLocalDateString, normalizePhone, parseShippingJson } from '../utils/orderParsers.js';
 
 const router = express.Router();
 
@@ -335,15 +335,15 @@ router.post('/orders', async (req, res) => {
     const shippingNum = Math.max(0, Number(shipping_cost) || 0);
     const grandTotal = Math.max(0, itemsSubtotal - discountNum + shippingNum);
 
-    const shippingAddressJson = JSON.stringify({
-      name: customer.name,
+    const shippingAddressJson = encodePhpJson({
+      name: String(customer.name || '').trim(),
       email: customer.email || '',
-      address: customer.address || 'POS Counter',
+      address: String(customer.address || 'POS Counter').trim(),
       country: 'Bangladesh',
       state: customer.city || '',
       city: customer.city || '',
       postal_code: '',
-      phone: customer.phone,
+      phone: String(customer.phone || '').trim(),
     });
 
     const isRegisteredCustomer = Boolean(customer.is_registered || customer.user_id);

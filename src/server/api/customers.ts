@@ -24,17 +24,30 @@ async function sendSingleShakherhatSms(mobileNumber: string, message: string) {
     ? smsCfg.baseUrl
     : `${smsCfg.baseUrl}/sms/sendSms`;
 
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'X-API-KEY': smsCfg.apiKey,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      MobileNumber: formatBdMobileForSms(mobileNumber),
-      Message: message,
-    }),
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  let response: Response;
+  try {
+    response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'X-API-KEY': smsCfg.apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        MobileNumber: formatBdMobileForSms(mobileNumber),
+        Message: message,
+      }),
+      signal: controller.signal,
+    });
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new Error(`SMS Gateway timed out after 15s (${endpoint} did not respond).`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 
   const data: any = await response.json();
   if (!response.ok || data?.success === false) {

@@ -198,6 +198,17 @@ export default function OrderDetail() {
       .then(([orderData, itemsData, exchangesData, paymentsData]) => {
         if (cancelled) return;
         setOrder(orderData);
+        if (orderData?.id && Number(orderData.viewed ?? 1) === 0) {
+          fetch(`/api/orders/${encodeURIComponent(String(orderData.id))}/mark-viewed`, { method: 'POST' })
+            .then(() => {
+              if (!cancelled) {
+                setOrder((prev: any) => (prev ? { ...prev, viewed: 1 } : prev));
+              }
+            })
+            .catch(() => {
+              // Non-fatal viewed update error
+            });
+        }
         setItems(Array.isArray(itemsData?.items) ? itemsData.items : []);
         setExchanges(Array.isArray(exchangesData?.exchanges) ? exchangesData.exchanges : []);
         if (paymentsData?.success) {

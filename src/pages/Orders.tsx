@@ -171,8 +171,126 @@ function VariationStockSelect({
 }
 
 function isSteadfastPartialReturnStatus(rawStatus: any): boolean {
-  const norm = String(rawStatus || '').trim().replace(/[\s_]+/g, ' ').toLowerCase();
-  return norm.startsWith('partial delivered return');
+  const norm = String(rawStatus || '').trim().replace(/[\s_()-]+/g, ' ').toLowerCase();
+  return norm.includes('partial');
+}
+
+function OrderNoteBadge({ note }: { note: string }) {
+  const [hovered, setHovered] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const [coords, setCoords] = useState<{ top: number; left: number; placeLeft: boolean }>({
+    top: 0,
+    left: 0,
+    placeLeft: false,
+  });
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const popRef = useRef<HTMLDivElement | null>(null);
+  const visible = hovered || pinned;
+
+  const updateCoords = () => {
+    const rect = btnRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const estWidth = 260;
+    const placeLeft = rect.right + 12 + estWidth > window.innerWidth;
+    setCoords({
+      top: rect.top + rect.height / 2,
+      left: placeLeft ? rect.left - 10 : rect.right + 10,
+      placeLeft,
+    });
+  };
+
+  useEffect(() => {
+    if (!visible) return;
+    updateCoords();
+    const onScrollOrResize = () => updateCoords();
+    window.addEventListener('scroll', onScrollOrResize, true);
+    window.addEventListener('resize', onScrollOrResize);
+    return () => {
+      window.removeEventListener('scroll', onScrollOrResize, true);
+      window.removeEventListener('resize', onScrollOrResize);
+    };
+  }, [visible]);
+
+  useEffect(() => {
+    if (!pinned) return;
+    const onDocMouseDown = (e: MouseEvent) => {
+      if (
+        btnRef.current?.contains(e.target as Node) ||
+        popRef.current?.contains(e.target as Node)
+      ) {
+        return;
+      }
+      setPinned(false);
+      setHovered(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPinned(false);
+        setHovered(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [pinned]);
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        aria-label="View order note"
+        onMouseEnter={() => {
+          updateCoords();
+          setHovered(true);
+        }}
+        onMouseLeave={() => setHovered(false)}
+        onClick={(e) => {
+          e.stopPropagation();
+          updateCoords();
+          setPinned((prev) => !prev);
+        }}
+        className="inline-flex h-[18px] w-[18px] items-center justify-center rounded bg-sky-500 text-white shadow-2xs transition-colors hover:bg-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-400/50"
+      >
+        <svg viewBox="0 0 16 16" fill="none" className="h-3 w-3" aria-hidden="true">
+          <path
+            d="M3.25 2.5h9.5c.41 0 .75.34.75.75v6.56c0 .2-.08.39-.22.53l-2.94 2.94a.75.75 0 0 1-.53.22H3.25a.75.75 0 0 1-.75-.75v-9.5c0-.41.34-.75.75-.75Z"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinejoin="round"
+          />
+          <path d="M5 5.75h6M5 8.5h4.25M9.75 13.25v-3.5h3.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      {visible &&
+        createPortal(
+          <div
+            ref={popRef}
+            role="tooltip"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: 'fixed',
+              top: coords.top,
+              left: coords.left,
+              transform: coords.placeLeft ? 'translate(-100%, -50%)' : 'translate(0, -50%)',
+            }}
+            className="z-[9999] max-w-[260px] rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium leading-relaxed text-white shadow-xl"
+          >
+            <span
+              className={cx(
+                'pointer-events-none absolute top-1/2 h-2.5 w-2.5 -translate-y-1/2 rotate-45 bg-slate-900',
+                coords.placeLeft ? '-right-1' : '-left-1'
+              )}
+            />
+            <div className="relative whitespace-pre-wrap break-words">{note}</div>
+          </div>,
+          document.body
+        )}
+    </>
+  );
 }
 
 interface PartialReturnLineItem {
@@ -219,11 +337,11 @@ export default function Orders() {
   const [partialReturnMode, setPartialReturnMode] = useState<'partial' | 'return_all'>('partial');
   const [partialReturnItems, setPartialReturnItems] = useState<PartialReturnLineItem[]>([]);
   const [partialDeliveryCharge, setPartialDeliveryCharge] = useState<string>('0');
+  const [partialDiscount, setPartialDiscount] = useState<string>('0');
   const [partialMarkPaid, setPartialMarkPaid] = useState(false);
   const [loadingPartialItems, setLoadingPartialItems] = useState(false);
   const [partialAlreadyRestored, setPartialAlreadyRestored] = useState(false);
   const [partialOrderTax, setPartialOrderTax] = useState<number>(0);
-  const [partialOrderDiscount, setPartialOrderDiscount] = useState<number>(0);
 
   // Order Items Editor UI State
   const [editableItems, setEditableItems] = useState<EditableOrderItem[]>([]);
@@ -292,6 +410,7 @@ export default function Orders() {
     setPartialReturnItems([]);
     setPartialReturnMode('partial');
     setPartialDeliveryCharge('0');
+    setPartialDiscount('0');
     setPartialMarkPaid(false);
     setPartialAlreadyRestored(false);
     setRestoreStockOnSync(true);
@@ -483,7 +602,8 @@ export default function Orders() {
   const partialResolvedIsPartial = isSteadfastPartialReturnLive && partialReturnMode === 'partial' && partialTotalKeptQty > 0;
   const partialKeptSubtotal = partialReturnItems.reduce((sum, it) => sum + it.unit_price * it.kept_qty, 0);
   const partialDeliveryChargeNum = Math.max(0, Number(partialDeliveryCharge) || 0);
-  const partialPreviewGrandTotal = Math.max(0, partialKeptSubtotal + partialDeliveryChargeNum + partialOrderTax - partialOrderDiscount);
+  const partialDiscountNum = Math.max(0, Number(partialDiscount) || 0);
+  const partialPreviewGrandTotal = Math.max(0, partialKeptSubtotal + partialDeliveryChargeNum + partialOrderTax - partialDiscountNum);
 
   const loadPartialReturnEditorData = async (order: any) => {
     setLoadingPartialItems(true);
@@ -517,8 +637,9 @@ export default function Orders() {
         const taxSum = itemsData.items.reduce((s: number, it: any) => s + (Number(it.tax) || 0), 0);
         const itemDiscSum = itemsData.items.reduce((s: number, it: any) => s + (Number(it.coupon_discount) || 0), 0);
         const orderDisc = Number(order.coupon_discount) || 0;
+        const resolvedDiscount = orderDisc > 0 && itemDiscSum > 0 ? Math.max(orderDisc, itemDiscSum) : orderDisc + itemDiscSum;
         setPartialOrderTax(taxSum);
-        setPartialOrderDiscount(orderDisc > 0 && itemDiscSum > 0 ? Math.max(orderDisc, itemDiscSum) : orderDisc + itemDiscSum);
+        setPartialDiscount(String(resolvedDiscount));
         const defaultDelivery = shipSum > 0 ? shipSum : Number(expData?.expense?.delivery_fee ?? 0);
         setPartialDeliveryCharge(String(defaultDelivery));
         setPartialAlreadyRestored(Boolean(itemsData.already_stock_restored));
@@ -527,6 +648,7 @@ export default function Orders() {
       } else {
         setPartialReturnItems([]);
         setPartialReturnMode('return_all');
+        setPartialDiscount(String(Number(order.coupon_discount) || 0));
         setPartialDeliveryCharge(String(Number(expData?.order_shipping_cost ?? expData?.expense?.delivery_fee ?? 0)));
       }
       setPartialMarkPaid(true);
@@ -780,6 +902,7 @@ export default function Orders() {
         payload.partial_resolution = {
           mode: partialResolvedIsPartial ? 'partial' : 'return_all',
           delivery_charge: partialDeliveryChargeNum,
+          discount: partialDiscountNum,
           mark_paid: partialResolvedIsPartial ? partialMarkPaid : false,
           items: partialReturnItems.map((it) => ({
             order_detail_id: it.order_detail_id,
@@ -940,6 +1063,7 @@ export default function Orders() {
     setPartialReturnItems([]);
     setPartialReturnMode('partial');
     setPartialDeliveryCharge('0');
+    setPartialDiscount('0');
     setPartialMarkPaid(false);
     setPartialAlreadyRestored(false);
     setRestoreStockOnSync(true);
@@ -1260,10 +1384,12 @@ export default function Orders() {
   };
 
   const renderOrderChannelBadges = (order: any) => {
+    const isNew = Number(order.viewed ?? 1) === 0;
     const isPos = String(order.order_from || '').trim().toLowerCase() === 'pos';
     const rawSource = String(order.order_source || '').trim().toLowerCase();
     const showSource = rawSource && rawSource !== 'null' && rawSource !== 'registered';
-    if (!isPos && !showSource) return null;
+    const noteText = String(order.order_note || '').trim();
+    if (!isNew && !isPos && !showSource && !noteText) return null;
 
     const sourceBadgeClass =
       rawSource === 'whatsapp'
@@ -1284,6 +1410,11 @@ export default function Orders() {
 
     return (
       <span className="inline-flex flex-wrap items-center gap-1">
+        {isNew && (
+          <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none bg-violet-600 text-white">
+            new
+          </span>
+        )}
         {isPos && (
           <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none bg-pink-500 text-white">
             POS
@@ -1294,6 +1425,7 @@ export default function Orders() {
             {sourceLabel}
           </span>
         )}
+        {noteText && <OrderNoteBadge note={noteText} />}
       </span>
     );
   };
@@ -2065,16 +2197,25 @@ export default function Orders() {
                             </div>
                           )}
 
-                          <div className="grid grid-cols-1 gap-2.5 border-t border-outline-variant pt-2.5 sm:grid-cols-2 sm:items-end">
-                            <MoneyField
-                              id="partial-delivery-charge"
-                              label="Delivery charge"
-                              value={partialDeliveryCharge}
-                              min="0"
-                              onChange={setPartialDeliveryCharge}
-                            />
+                          <div className="space-y-2.5 border-t border-outline-variant pt-2.5">
+                            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                              <MoneyField
+                                id="partial-delivery-charge"
+                                label="Delivery charge"
+                                value={partialDeliveryCharge}
+                                min="0"
+                                onChange={setPartialDeliveryCharge}
+                              />
+                              <MoneyField
+                                id="partial-discount"
+                                label="Discount"
+                                value={partialDiscount}
+                                min="0"
+                                onChange={setPartialDiscount}
+                              />
+                            </div>
                             {partialResolvedIsPartial && (
-                              <label className="flex h-10 cursor-pointer items-center gap-2 rounded-lg border border-outline-variant px-3 text-xs font-medium text-on-surface">
+                              <label className="flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-outline-variant px-3 text-xs font-medium text-on-surface">
                                 <input
                                   type="checkbox"
                                   checked={partialMarkPaid}

@@ -44,7 +44,8 @@ export default function Settings() {
   const [defaultPackagingCost, setDefaultPackagingCost] = useState('15');
   const [smsGatewayUrl, setSmsGatewayUrl] = useState('');
   const [smsApiKey, setSmsApiKey] = useState('');
-  const [smsSenderId, setSmsSenderId] = useState('');
+  const [smsTestReceiver, setSmsTestReceiver] = useState('');
+  const [smsTestResult, setSmsTestResult] = useState<{ tone: 'success' | 'danger'; message: string } | null>(null);
   const [isSavingSteadfast, setIsSavingSteadfast] = useState(false);
   const [isSavingSms, setIsSavingSms] = useState(false);
   const [isTestingSms, setIsTestingSms] = useState(false);
@@ -218,8 +219,7 @@ export default function Settings() {
           setSteadfastSecretKey(data.steadfast?.has_secret ? '********' : '');
           setDefaultPackagingCost(String(data.defaults?.default_packaging_cost ?? 0));
           setSmsGatewayUrl(data.defaults?.sms_gateway_url || 'https://api.shakherhat.com');
-          setSmsApiKey(data.defaults?.has_sms_api_key ? '********' : '');
-          setSmsSenderId(data.defaults?.sms_sender_id || '');
+          setSmsApiKey(data.defaults?.sms_api_key || '');
         }
       })
       .catch(() => {});
@@ -354,13 +354,16 @@ export default function Settings() {
 
   const handleSaveSms = () =>
     saveConfigSection(
-      { sms_gateway_url: smsGatewayUrl, sms_api_key: smsApiKey, sms_sender_id: smsSenderId },
+      { sms_gateway_url: smsGatewayUrl, sms_api_key: smsApiKey },
       setIsSavingSms,
       'SMS Gateway API credentials saved to .env.'
     );
 
   const handleTestSms = async () => {
     setIsTestingSms(true);
+    setSmsTestResult(null);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 20000);
     try {
       const res = await fetch('/api/settings/test-sms', {
         method: 'POST',
@@ -368,16 +371,26 @@ export default function Settings() {
         body: JSON.stringify({
           base_url: smsGatewayUrl,
           api_key: smsApiKey,
+          receiver_number: smsTestReceiver.trim(),
         }),
+        signal: controller.signal,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'SMS Gateway connection failed');
-      showToast(data.message || 'SMS Gateway API Connected!');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `SMS Gateway request failed (HTTP ${res.status})`);
+      const okMsg = data.message || 'SMS Gateway API Connected!';
+      setSmsTestResult({ tone: 'success', message: okMsg });
+      showToast(okMsg);
       fetchLogs();
     } catch (e: any) {
-      showToast('SMS API Error: ' + e.message);
+      const errMsg =
+        e?.name === 'AbortError'
+          ? 'SMS Gateway timed out (no response within 20s). Check if the SMS API server is running.'
+          : e?.message || 'SMS Gateway connection failed.';
+      setSmsTestResult({ tone: 'danger', message: errMsg });
+      showToast('SMS API Error: ' + errMsg);
       fetchLogs();
     } finally {
+      window.clearTimeout(timer);
       setIsTestingSms(false);
     }
   };
@@ -823,18 +836,23 @@ export default function Settings() {
                   className: 'md:col-span-2',
                 })}
                 {credentialInput('s-sms-key', 'API key (X-API-KEY)', smsApiKey, setSmsApiKey, {
-                  type: 'password',
                   placeholder: 'sk_live_...',
                   mono: true,
-                  autoComplete: 'new-password',
-                  onFocus: () => {
-                    if (smsApiKey === '********') setSmsApiKey('');
-                  },
+                  autoComplete: 'off',
                 })}
-                {credentialInput('s-sender', 'Sender ID / masking', smsSenderId, setSmsSenderId, {
-                  placeholder: 'e.g. SHAKHERHAT',
+                {credentialInput('s-test-receiver', 'Test SMS receiver number', smsTestReceiver, setSmsTestReceiver, {
+                  placeholder: 'e.g. 017XXXXXXXX',
+                  mono: true,
                 })}
               </div>
+              {smsTestResult && (
+                <InlineAlert
+                  tone={smsTestResult.tone}
+                  title={smsTestResult.tone === 'success' ? 'SMS Gateway OK' : 'SMS API Error'}
+                >
+                  {smsTestResult.message}
+                </InlineAlert>
+              )}
               <div className="flex flex-col-reverse gap-2 border-t border-outline-variant pt-4 sm:flex-row sm:justify-between">
                 <Button variant="outline" iconLeft="api" isLoading={isTestingSms} loadingText="Testing…" onClick={handleTestSms}>
                   Test SMS
