@@ -1,9 +1,10 @@
 ---
 deployment:
   tasks:
-    - export DEPLOYPATH=/home/shakherhat/app.shakherhat.com
+    - export DEPLOYPATH=$HOME/app.shakherhat.com
     - /bin/mkdir -p $DEPLOYPATH $DEPLOYPATH/tmp
     - /bin/cp -f package.json package-lock.json app.cjs .env.example $DEPLOYPATH/
+    - /bin/rm -rf $DEPLOYPATH/dist/assets
     - /bin/cp -rf dist $DEPLOYPATH/
     - /bin/cp -rf public $DEPLOYPATH/
     - /bin/touch $DEPLOYPATH/tmp/restart.txt
