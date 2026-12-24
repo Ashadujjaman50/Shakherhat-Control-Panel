@@ -1,7 +1,8 @@
 import express from 'express';
 import pool from '../db.js';
-import { getDb } from '../sqlite.js';
+import { getCourierFeeDefaults, getDb } from '../sqlite.js';
 import { getLocalDateString, parseLocalDateInput, parseShippingJson } from '../utils/orderParsers.js';
+import { calculateOrderFinance } from '../utils/courierFinance.js';
 
 const router = express.Router();
 
@@ -34,8 +35,8 @@ router.get('/pnl', async (req, res) => {
     const end = req.query.end ? String(req.query.end) : undefined;
 
     const db = getDb();
-    const def = db.prepare("SELECT default_packaging_cost FROM courier_configs WHERE provider = 'defaults'").get() as any;
-    const defaultPkg = Number(def?.default_packaging_cost ?? 0);
+    const feeDefaults = getCourierFeeDefaults(db);
+    const defaultPkg = feeDefaults.packaging_cost;
 
     const orderExpenseRows = db.prepare('SELECT * FROM order_expenses').all() as any[];
     const expenseByOrderId = new Map<string, any>(orderExpenseRows.map((r) => [String(r.order_id), r]));
@@ -54,7 +55,7 @@ router.get('/pnl', async (req, res) => {
     }
 
     const [orders]: any = await pool.query(
-      'SELECT id, code, shipping_address, shipping_method, delivery_status, pathao_status, steadfast_status, pathao_delivery_fee, grand_total, created_at FROM `orders` ORDER BY created_at DESC'
+      'SELECT id, code, shipping_address, shipping_method, delivery_status, pathao_consignment_id, steadfast_consignment_id, pathao_status, steadfast_status, pathao_delivery_fee, grand_total, created_at FROM `orders` ORDER BY id DESC'
     );
 
     const [detailRows]: any = await pool.query(
@@ -76,55 +77,84 @@ router.get('/pnl', async (req, res) => {
     let grossSales = 0;
     let deliveredCount = 0;
     let totalCogs = 0;
+    let deliveredCourierFees = 0;
+    let deliveredCodCommission = 0;
     let totalCourierFees = 0;
+    let totalCodCommission = 0;
     let totalPackagingCost = 0;
+    let totalCustomerReturnFeeCollected = 0;
+    let returnCourierNetLoss = 0;
     let returnLossTotal = 0;
     const returnedOrders: any[] = [];
+    const deliveredOrders: any[] = [];
 
     for (const o of filteredOrders) {
-      const ds = String(o.delivery_status || '').toLowerCase();
-      const ps = String(o.pathao_status || '').toLowerCase();
-      const ss = String(o.steadfast_status || '').toLowerCase();
-
-      const isDelivered = ds === 'delivered' || ps === 'delivered' || ss === 'delivered';
-      const isReturnedOrCancelled =
-        ['cancel', 'cancelled'].includes(ds) ||
-        ['return', 'returned', 'paid return'].includes(ps) ||
-        ['return', 'returned', 'cancelled'].includes(ss);
-
       const savedExp = expenseByOrderId.get(String(o.id));
-      const courierFee = savedExp
-        ? Number(savedExp.delivery_fee) + Number(savedExp.return_fee) + Number(savedExp.other_cost)
-        : Number(o.pathao_delivery_fee) || 0;
-      const pkgCost = savedExp
-        ? Number(savedExp.packaging_cost)
-        : ds !== 'pending'
-          ? defaultPkg
-          : 0;
+      const orderCogs = cogsByOrderId.get(o.id) || 0;
+      const fin = calculateOrderFinance({
+        order: o,
+        savedExp,
+        defaults: feeDefaults,
+        cogs: orderCogs,
+      });
 
-      totalCourierFees += courierFee;
-      totalPackagingCost += pkgCost;
+      const info = parseShippingJson(o.shipping_address);
 
-      if (isDelivered) {
+      if (fin.outcome === 'delivered') {
         deliveredCount += 1;
-        grossSales += Number(o.grand_total) || 0;
-        totalCogs += cogsByOrderId.get(o.id) || 0;
-      }
+        grossSales += fin.grand_total;
+        totalCogs += fin.cogs;
+        deliveredCourierFees += fin.delivery_fee + fin.return_fee + fin.other_cost;
+        deliveredCodCommission += fin.cod_commission;
+        totalCourierFees += fin.delivery_fee + fin.return_fee + fin.other_cost;
+        totalCodCommission += fin.cod_commission;
+        totalPackagingCost += fin.packaging_cost;
 
-      if (isReturnedOrCancelled) {
-        const loss = courierFee + pkgCost;
-        returnLossTotal += loss;
-        const info = parseShippingJson(o.shipping_address);
+        deliveredOrders.push({
+          id: o.id,
+          code: o.code,
+          customer_name: info.name || 'Unknown',
+          customer_phone: info.phone || 'Unknown',
+          provider: fin.provider,
+          status: o.pathao_status || o.steadfast_status || o.delivery_status,
+          grand_total: fin.grand_total,
+          delivery_fee: fin.delivery_fee,
+          cod_commission: fin.cod_commission,
+          cod_commission_manual: fin.cod_commission_manual,
+          net_payout: fin.net_payout,
+          cogs: fin.cogs,
+          packaging_cost: fin.packaging_cost,
+          other_cost: fin.other_cost,
+          net_profit: fin.net_profit,
+          is_manual_saved: fin.is_manual_saved,
+        });
+      } else if (fin.outcome === 'returned') {
+        totalCourierFees += fin.courier_net_loss + fin.other_cost;
+        totalCodCommission += fin.cod_commission;
+        totalPackagingCost += fin.packaging_cost;
+        totalCustomerReturnFeeCollected += fin.customer_paid_delivery_fee;
+        returnCourierNetLoss += fin.courier_net_loss;
+        returnLossTotal += fin.total_return_loss;
+
         returnedOrders.push({
           id: o.id,
           code: o.code,
           customer_name: info.name || 'Unknown',
           customer_phone: info.phone || 'Unknown',
-          provider: o.shipping_method || (o.pathao_status ? 'pathao' : o.steadfast_status ? 'steadfast' : 'manual'),
+          provider: fin.provider,
           status: o.pathao_status || o.steadfast_status || o.delivery_status,
-          courier_fee: courierFee,
-          packaging_cost: pkgCost,
-          total_loss: loss,
+          grand_total: fin.grand_total,
+          delivery_fee: fin.delivery_fee,
+          return_fee: fin.return_fee,
+          cod_commission: fin.cod_commission,
+          cod_commission_manual: fin.cod_commission_manual,
+          courier_fee: fin.total_courier_charge,
+          customer_paid_delivery_fee: fin.customer_paid_delivery_fee,
+          courier_net_loss: fin.courier_net_loss,
+          packaging_cost: fin.packaging_cost,
+          other_cost: fin.other_cost,
+          total_loss: fin.total_return_loss,
+          is_manual_saved: fin.is_manual_saved,
         });
       }
     }
@@ -135,25 +165,42 @@ router.get('/pnl', async (req, res) => {
     const filteredOperating = allOperatingExpenses.filter((e) => isWithinPeriod(e.expense_date, period, start, end));
     const operatingExpenseTotal = filteredOperating.reduce((s, e) => s + (Number(e.amount) || 0), 0);
 
-    const netProfit = grossSales - totalCogs - totalCourierFees - totalPackagingCost - operatingExpenseTotal;
+    const netProfit =
+      Math.round(
+        (grossSales -
+          totalCogs -
+          deliveredCourierFees -
+          deliveredCodCommission -
+          returnCourierNetLoss -
+          totalPackagingCost -
+          operatingExpenseTotal) *
+          100
+      ) / 100;
 
     res.json({
       success: true,
       period,
       default_packaging_cost: defaultPkg,
+      fee_defaults: feeDefaults,
       summary: {
         total_orders: filteredOrders.length,
         delivered_count: deliveredCount,
         returned_count: returnedOrders.length,
-        gross_sales: grossSales,
-        total_cogs: totalCogs,
-        total_courier_fees: totalCourierFees,
-        total_packaging_cost: totalPackagingCost,
-        return_loss_total: returnLossTotal,
-        operating_expense_total: operatingExpenseTotal,
+        gross_sales: Math.round(grossSales * 100) / 100,
+        total_cogs: Math.round(totalCogs * 100) / 100,
+        delivered_courier_fees: Math.round(deliveredCourierFees * 100) / 100,
+        delivered_cod_commission: Math.round(deliveredCodCommission * 100) / 100,
+        total_courier_fees: Math.round(totalCourierFees * 100) / 100,
+        total_cod_commission: Math.round(totalCodCommission * 100) / 100,
+        total_packaging_cost: Math.round(totalPackagingCost * 100) / 100,
+        customer_return_fee_collected: Math.round(totalCustomerReturnFeeCollected * 100) / 100,
+        return_courier_net_loss: Math.round(returnCourierNetLoss * 100) / 100,
+        return_loss_total: Math.round(returnLossTotal * 100) / 100,
+        operating_expense_total: Math.round(operatingExpenseTotal * 100) / 100,
         net_profit: netProfit,
       },
-      returned_orders: returnedOrders.slice(0, 50),
+      delivered_orders: deliveredOrders.slice(0, 100),
+      returned_orders: returnedOrders.slice(0, 100),
       operating_expenses: filteredOperating,
     });
   } catch (err: any) {

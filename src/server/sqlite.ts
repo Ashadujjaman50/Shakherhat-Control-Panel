@@ -472,6 +472,36 @@ export function initSqliteDb() {
       }
     }
 
+    const orderExpenseCols = [
+      'cod_commission REAL DEFAULT 0',
+      'cod_commission_manual INTEGER DEFAULT 0',
+      'customer_paid_delivery_fee REAL DEFAULT 0',
+      'is_manual INTEGER DEFAULT 0',
+      "pathao_store_id TEXT DEFAULT ''",
+    ];
+    for (const colDef of orderExpenseCols) {
+      try {
+        db.exec(`ALTER TABLE order_expenses ADD COLUMN ${colDef}`);
+      } catch {
+        // Column already exists
+      }
+    }
+
+    const appCourierFeeCols = [
+      'default_steadfast_delivery_fee REAL NOT NULL DEFAULT 115',
+      'default_pathao_delivery_fee REAL NOT NULL DEFAULT 110',
+      'default_pathao_return_fee REAL NOT NULL DEFAULT 60',
+      'default_steadfast_return_fee REAL NOT NULL DEFAULT 0',
+      'default_cod_commission_pct REAL NOT NULL DEFAULT 1',
+    ];
+    for (const colDef of appCourierFeeCols) {
+      try {
+        db.exec(`ALTER TABLE app_settings ADD COLUMN ${colDef}`);
+      } catch {
+        // Column already exists
+      }
+    }
+
     try {
       db.exec(`ALTER TABLE pathao_api_logs ADD COLUMN is_read INTEGER DEFAULT 0`);
     } catch {
@@ -694,5 +724,25 @@ export function getPurchasePricingConfig(dbInstance?: any): PurchasePricingConfi
     marketing_cost_pct: sanitizePct(row.marketing_cost_pct, DEFAULT_PURCHASE_PRICING.marketing_cost_pct),
     profit_margin_1_pct: sanitizePct(row.profit_margin_1_pct, DEFAULT_PURCHASE_PRICING.profit_margin_1_pct),
     profit_margin_2_pct: sanitizePct(row.profit_margin_2_pct, DEFAULT_PURCHASE_PRICING.profit_margin_2_pct),
+  };
+}
+
+export function getCourierFeeDefaults(dbInstance?: any) {
+  const db = dbInstance || getDb();
+  const appRow = db
+    .prepare(
+      `SELECT default_steadfast_delivery_fee, default_pathao_delivery_fee, default_pathao_return_fee,
+              default_steadfast_return_fee, default_cod_commission_pct
+       FROM app_settings WHERE id = 1`
+    )
+    .get() as any;
+  const def = db.prepare("SELECT default_packaging_cost FROM courier_configs WHERE provider = 'defaults'").get() as any;
+  return {
+    steadfast_delivery_fee: sanitizePct(appRow?.default_steadfast_delivery_fee, 115),
+    pathao_delivery_fee: sanitizePct(appRow?.default_pathao_delivery_fee, 110),
+    pathao_return_fee: sanitizePct(appRow?.default_pathao_return_fee, 60),
+    steadfast_return_fee: sanitizePct(appRow?.default_steadfast_return_fee, 0),
+    cod_commission_pct: sanitizePct(appRow?.default_cod_commission_pct, 1),
+    packaging_cost: sanitizePct(def?.default_packaging_cost, 0),
   };
 }

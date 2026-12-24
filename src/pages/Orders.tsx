@@ -334,9 +334,15 @@ export default function Orders() {
   const [manualOrderStatus, setManualOrderStatus] = useState('pending');
   const [savingStatus, setSavingStatus] = useState(false);
   const [restoreStockOnSync, setRestoreStockOnSync] = useState(true);
+  const [pathaoReturnCustomerPaid, setPathaoReturnCustomerPaid] = useState<string>('0');
+  const [pathaoReturnDeliveryFee, setPathaoReturnDeliveryFee] = useState<string>('0');
+  const [pathaoReturnCharge, setPathaoReturnCharge] = useState<string>('0');
+  const [pathaoReturnPackaging, setPathaoReturnPackaging] = useState<string>('0');
   const [partialReturnMode, setPartialReturnMode] = useState<'partial' | 'return_all'>('partial');
   const [partialReturnItems, setPartialReturnItems] = useState<PartialReturnLineItem[]>([]);
   const [partialDeliveryCharge, setPartialDeliveryCharge] = useState<string>('0');
+  const [partialCourierDeliveryFee, setPartialCourierDeliveryFee] = useState<string>('115');
+  const [partialPackagingCost, setPartialPackagingCost] = useState<string>('0');
   const [partialDiscount, setPartialDiscount] = useState<string>('0');
   const [partialMarkPaid, setPartialMarkPaid] = useState(false);
   const [loadingPartialItems, setLoadingPartialItems] = useState(false);
@@ -353,10 +359,22 @@ export default function Orders() {
   const [orderDiscountTotal, setOrderDiscountTotal] = useState<number>(0);
 
   // Courier & Packaging Cost UI State
+  const [expenseProvider, setExpenseProvider] = useState<'pathao' | 'steadfast' | 'manual'>('steadfast');
   const [courierFeeInput, setCourierFeeInput] = useState<string>('0');
   const [packagingCostInput, setPackagingCostInput] = useState<string>('0');
   const [returnFeeInput, setReturnFeeInput] = useState<string>('0');
+  const [codCommissionInput, setCodCommissionInput] = useState<string>('0');
+  const [codCommissionManual, setCodCommissionManual] = useState(false);
+  const [customerPaidReturnFeeInput, setCustomerPaidReturnFeeInput] = useState<string>('0');
   const [otherCostInput, setOtherCostInput] = useState<string>('0');
+  const [courierFeeDefaults, setCourierFeeDefaults] = useState({
+    steadfast_delivery_fee: 115,
+    pathao_delivery_fee: 110,
+    pathao_return_fee: 60,
+    steadfast_return_fee: 0,
+    cod_commission_pct: 1,
+    packaging_cost: 0,
+  });
   const [savingExpense, setSavingExpense] = useState(false);
 
   const showToast = (msg: string) => toast(msg);
@@ -479,10 +497,18 @@ export default function Orders() {
         );
       }
 
+      if (expData.fee_defaults) {
+        setCourierFeeDefaults(expData.fee_defaults);
+      }
       if (expData.success && expData.expense) {
+        const expProv = String(expData.expense.courier_provider || '').toLowerCase();
+        setExpenseProvider(expProv === 'pathao' ? 'pathao' : expProv === 'steadfast' ? 'steadfast' : 'manual');
         setCourierFeeInput(String(expData.expense.delivery_fee ?? 0));
         setPackagingCostInput(String(expData.expense.packaging_cost ?? 0));
         setReturnFeeInput(String(expData.expense.return_fee ?? 0));
+        setCodCommissionInput(String(expData.expense.cod_commission ?? 0));
+        setCodCommissionManual(Boolean(expData.expense.cod_commission_manual));
+        setCustomerPaidReturnFeeInput(String(expData.expense.customer_paid_delivery_fee ?? 0));
         setOtherCostInput(String(expData.expense.other_cost ?? 0));
       }
     } catch (e) {
@@ -571,8 +597,30 @@ export default function Orders() {
         return;
       }
       if (data && data.data) {
-        setLivePathaoData({ ...data.data, _mapped_delivery_status: data.mapped_delivery_status });
+        const liveObj = { ...data.data, _mapped_delivery_status: data.mapped_delivery_status };
+        setLivePathaoData(liveObj);
         setRestoreStockOnSync(true);
+        const liveSt = String(liveObj.order_status || liveObj.order_status_slug || '').trim().toLowerCase();
+        const isRet = liveObj._mapped_delivery_status === 'cancelled' || ['return', 'returned', 'paid return'].includes(liveSt);
+        if (isRet) {
+          try {
+            const expRes = await fetch(`/api/orders/${previewOrder.id}/expenses`);
+            const expData = await expRes.json();
+            const apiFee = Math.max(0, Number(liveObj.delivery_fee ?? previewOrder.pathao_delivery_fee ?? expData?.expense?.delivery_fee) || 0);
+            const autoRet = apiFee > 0 && apiFee < 110 ? Math.round(apiFee * 0.5 * 100) / 100 : Math.max(60, Math.round(apiFee * 0.5 * 100) / 100);
+            setPathaoReturnDeliveryFee(String(apiFee));
+            setPathaoReturnCharge(String(autoRet));
+            setPathaoReturnCustomerPaid(String(Number(expData?.expense?.customer_paid_delivery_fee ?? 0)));
+            setPathaoReturnPackaging(String(Number(expData?.expense?.packaging_cost ?? 0)));
+          } catch {
+            const apiFee = Math.max(0, Number(liveObj.delivery_fee ?? previewOrder.pathao_delivery_fee) || 0);
+            const autoRet = apiFee > 0 && apiFee < 110 ? Math.round(apiFee * 0.5 * 100) / 100 : Math.max(60, Math.round(apiFee * 0.5 * 100) / 100);
+            setPathaoReturnDeliveryFee(String(apiFee));
+            setPathaoReturnCharge(String(autoRet));
+            setPathaoReturnCustomerPaid('0');
+            setPathaoReturnPackaging('0');
+          }
+        }
       } else {
         setSyncError('Received invalid data format from Pathao API.');
       }
@@ -640,8 +688,11 @@ export default function Orders() {
         const resolvedDiscount = orderDisc > 0 && itemDiscSum > 0 ? Math.max(orderDisc, itemDiscSum) : orderDisc + itemDiscSum;
         setPartialOrderTax(taxSum);
         setPartialDiscount(String(resolvedDiscount));
-        const defaultDelivery = shipSum > 0 ? shipSum : Number(expData?.expense?.delivery_fee ?? 0);
+        const defaultDelivery = shipSum > 0 ? shipSum : Number(expData?.expense?.customer_paid_delivery_fee ?? 0);
         setPartialDeliveryCharge(String(defaultDelivery));
+        const sfDefaultFee = Number(expData?.fee_defaults?.steadfast_delivery_fee ?? 115);
+        setPartialCourierDeliveryFee(String(sfDefaultFee));
+        setPartialPackagingCost(String(Number(expData?.expense?.packaging_cost ?? 0)));
         setPartialAlreadyRestored(Boolean(itemsData.already_stock_restored));
         const hasMultipleUnits = mapped.length > 1 || mapped.some((m) => m.ordered_qty > 1);
         setPartialReturnMode(hasMultipleUnits ? 'partial' : 'return_all');
@@ -649,7 +700,9 @@ export default function Orders() {
         setPartialReturnItems([]);
         setPartialReturnMode('return_all');
         setPartialDiscount(String(Number(order.coupon_discount) || 0));
-        setPartialDeliveryCharge(String(Number(expData?.order_shipping_cost ?? expData?.expense?.delivery_fee ?? 0)));
+        setPartialDeliveryCharge(String(Number(expData?.order_shipping_cost ?? expData?.expense?.customer_paid_delivery_fee ?? 0)));
+        setPartialCourierDeliveryFee(String(Number(expData?.fee_defaults?.steadfast_delivery_fee ?? 115)));
+        setPartialPackagingCost(String(Number(expData?.expense?.packaging_cost ?? 0)));
       }
       setPartialMarkPaid(true);
     } catch (e) {
@@ -671,6 +724,16 @@ export default function Orders() {
         body: JSON.stringify({
           pathao_data: livePathaoData,
           restore_stock: isPathaoCancelLive ? restoreStockOnSync : false,
+          ...(isPathaoCancelLive
+            ? {
+                return_resolution: {
+                  delivery_fee: Math.max(0, Number(pathaoReturnDeliveryFee) || 0),
+                  return_fee: Math.max(0, Number(pathaoReturnCharge) || 0),
+                  customer_paid_delivery_fee: Math.max(0, Number(pathaoReturnCustomerPaid) || 0),
+                  packaging_cost: Math.max(0, Number(pathaoReturnPackaging) || 0),
+                },
+              }
+            : {}),
         })
       });
       const data = await res.json();
@@ -902,6 +965,8 @@ export default function Orders() {
         payload.partial_resolution = {
           mode: partialResolvedIsPartial ? 'partial' : 'return_all',
           delivery_charge: partialDeliveryChargeNum,
+          courier_delivery_fee: Math.max(0, Number(partialCourierDeliveryFee) || 0),
+          packaging_cost: Math.max(0, Number(partialPackagingCost) || 0),
           discount: partialDiscountNum,
           mark_paid: partialResolvedIsPartial ? partialMarkPaid : false,
           items: partialReturnItems.map((it) => ({
@@ -1038,15 +1103,29 @@ export default function Orders() {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          courier_provider: selectedCourierProvider,
-          delivery_fee: Number(courierFeeInput) || 0,
-          packaging_cost: Number(packagingCostInput) || 0,
-          return_fee: Number(returnFeeInput) || 0,
-          other_cost: Number(otherCostInput) || 0,
+          courier_provider: expenseProvider,
+          delivery_fee: Math.max(0, Number(courierFeeInput) || 0),
+          packaging_cost: Math.max(0, Number(packagingCostInput) || 0),
+          return_fee: Math.max(0, Number(returnFeeInput) || 0),
+          cod_commission: codCommissionManual ? Math.max(0, Number(codCommissionInput) || 0) : effectiveCodCommission,
+          cod_commission_manual: codCommissionManual,
+          customer_paid_delivery_fee: Math.max(0, Number(customerPaidReturnFeeInput) || 0),
+          other_cost: Math.max(0, Number(otherCostInput) || 0),
         })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed saving order expenses');
+      if (data.expense) {
+        setCodCommissionInput(String(data.expense.cod_commission ?? 0));
+        setCodCommissionManual(Boolean(data.expense.cod_commission_manual));
+      }
+      if (data.order) {
+        setPreviewOrder(data.order);
+        setOrders((prev) => prev.map((o) => (o.id === previewOrder.id ? data.order : o)));
+        if (data.order_shipping_cost !== undefined) {
+          setOrderShippingTotal(Number(data.order_shipping_cost) || 0);
+        }
+      }
       showToast(`Order #${previewOrder.code} courier & packaging costs saved.`);
     } catch (e: any) {
       showToast(`Error: ${e.message}`);
@@ -1130,11 +1209,69 @@ export default function Orders() {
     !loadingItems && editableItems.length > 0
       ? Math.max(0, editedSubtotal + orderShippingTotal + orderTaxTotal - orderDiscountTotal)
       : Number(previewOrder?.grand_total) || 0;
-  const totalOrderExpenses =
-    (Number(courierFeeInput) || 0) +
-    (Number(packagingCostInput) || 0) +
-    (Number(returnFeeInput) || 0) +
-    (Number(otherCostInput) || 0);
+  const isPreviewReturned = (() => {
+    const ds = String(previewOrder?.delivery_status || '').trim().toLowerCase();
+    const ps = String(previewOrder?.pathao_status || '').trim().toLowerCase();
+    const ss = String(previewOrder?.steadfast_status || '').trim().toLowerCase();
+    return (
+      ['cancel', 'cancelled'].includes(ds) ||
+      ['return', 'returned', 'paid return'].includes(ps) ||
+      ['return', 'returned', 'cancelled'].includes(ss) ||
+      (ss.includes('partial') && ss.includes('return'))
+    );
+  })();
+  const deliveryFeeNum = Math.max(0, Number(courierFeeInput) || 0);
+  const returnFeeNum = Math.max(0, Number(returnFeeInput) || 0);
+  const packagingCostNum = Math.max(0, Number(packagingCostInput) || 0);
+  const otherCostNum = Math.max(0, Number(otherCostInput) || 0);
+  const customerPaidReturnFeeNum = Math.max(0, Number(customerPaidReturnFeeInput) || 0);
+  const codRate = (Number(courierFeeDefaults.cod_commission_pct) || 1) / 100;
+  const autoCodCommission = (() => {
+    if (expenseProvider === 'manual' || codRate <= 0) return 0;
+    const collected = isPreviewReturned ? customerPaidReturnFeeNum : liveOrderGrandTotal;
+    if (collected <= 0) return 0;
+    if (expenseProvider === 'pathao') {
+      return Math.round(collected * codRate * 100) / 100;
+    }
+    return Math.round(Math.max(0, collected - deliveryFeeNum) * codRate * 100) / 100;
+  })();
+  const effectiveCodCommission = codCommissionManual ? Math.max(0, Number(codCommissionInput) || 0) : autoCodCommission;
+  const totalCourierDeduction = Math.round((deliveryFeeNum + returnFeeNum + effectiveCodCommission) * 100) / 100;
+  const totalOrderExpenses = Math.round((totalCourierDeduction + packagingCostNum + otherCostNum) * 100) / 100;
+  const liveNetPayout = Math.round((liveOrderGrandTotal - totalCourierDeduction) * 100) / 100;
+  const liveCourierReturnNetLoss = Math.round((totalCourierDeduction - customerPaidReturnFeeNum) * 100) / 100;
+  const liveTotalReturnLoss = Math.round((liveCourierReturnNetLoss + packagingCostNum + otherCostNum) * 100) / 100;
+
+  const computePathaoReturnForFee = (fee: number) => {
+    if (fee <= 0) return courierFeeDefaults.pathao_return_fee;
+    const half = Math.round(fee * 0.5 * 100) / 100;
+    return fee < 110 ? half : Math.max(courierFeeDefaults.pathao_return_fee, half);
+  };
+
+  const handleCourierFeeInputChange = (val: string) => {
+    setCourierFeeInput(val);
+    if (expenseProvider === 'pathao' && isPreviewReturned) {
+      const feeNum = Math.max(0, Number(val) || 0);
+      setReturnFeeInput(String(computePathaoReturnForFee(feeNum)));
+    }
+  };
+
+  const handleExpenseProviderSwitch = (nextProv: 'pathao' | 'steadfast' | 'manual') => {
+    setExpenseProvider(nextProv);
+    setCodCommissionManual(false);
+    if (nextProv === 'pathao') {
+      const apiFee = Math.max(0, Number(previewOrder?.pathao_delivery_fee) || 0);
+      const resolvedFee = apiFee > 0 ? apiFee : courierFeeDefaults.pathao_delivery_fee;
+      setCourierFeeInput(String(resolvedFee));
+      setReturnFeeInput(String(isPreviewReturned ? computePathaoReturnForFee(resolvedFee) : 0));
+    } else if (nextProv === 'steadfast') {
+      setCourierFeeInput(String(courierFeeDefaults.steadfast_delivery_fee));
+      setReturnFeeInput(String(isPreviewReturned ? courierFeeDefaults.steadfast_return_fee : 0));
+    } else {
+      setCourierFeeInput('0');
+      setReturnFeeInput('0');
+    }
+  };
 
   const exportToCSV = () => {
     const ordersToExport = selectedOrders.size > 0 ? paginatedOrders.filter((_, i) => selectedOrders.has(i)) : orders;
@@ -1969,7 +2106,75 @@ export default function Orders() {
                           )}
                         </div>
                       </div>
-                      {isPathaoCancelLive && restoreStockSyncCheckbox}
+                      {isPathaoCancelLive && (
+                        <>
+                          <div className="space-y-3 rounded-xl border border-outline-variant bg-surface p-3.5">
+                            <div>
+                              <h4 className="text-xs font-semibold text-on-surface">Pathao return & paid return setup</h4>
+                              <p className="text-[11px] text-on-surface-variant">
+                                Enter the fee paid by customer (if any). Pathao return charge adjusts automatically (৳80 → ৳40, ৳110/৳120 → ৳60).
+                              </p>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2.5">
+                              <MoneyField
+                                id="p-ret-cust"
+                                label="Customer paid fee"
+                                value={pathaoReturnCustomerPaid}
+                                min="0"
+                                onChange={setPathaoReturnCustomerPaid}
+                              />
+                              <MoneyField
+                                id="p-ret-del"
+                                label="Pathao delivery"
+                                value={pathaoReturnDeliveryFee}
+                                min="0"
+                                onChange={(val) => {
+                                  setPathaoReturnDeliveryFee(val);
+                                  const f = Math.max(0, Number(val) || 0);
+                                  const r = f > 0 && f < 110 ? Math.round(f * 0.5 * 100) / 100 : Math.max(60, Math.round(f * 0.5 * 100) / 100);
+                                  setPathaoReturnCharge(String(r));
+                                }}
+                              />
+                              <MoneyField
+                                id="p-ret-chg"
+                                label="Return charge"
+                                value={pathaoReturnCharge}
+                                min="0"
+                                onChange={setPathaoReturnCharge}
+                              />
+                              <MoneyField
+                                id="p-ret-pkg"
+                                label="Packaging cost"
+                                value={pathaoReturnPackaging}
+                                min="0"
+                                onChange={setPathaoReturnPackaging}
+                              />
+                            </div>
+                            {(() => {
+                              const pDel = Math.max(0, Number(pathaoReturnDeliveryFee) || 0);
+                              const pRet = Math.max(0, Number(pathaoReturnCharge) || 0);
+                              const pCust = Math.max(0, Number(pathaoReturnCustomerPaid) || 0);
+                              const pPkg = Math.max(0, Number(pathaoReturnPackaging) || 0);
+                              const pCod = pCust > 0 ? Math.round(pCust * 0.01 * 100) / 100 : 0;
+                              const pLoss = Math.round((pDel + pRet + pCod - pCust + pPkg) * 100) / 100;
+                              return (
+                                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-primary-soft/60 px-3 py-2 text-xs">
+                                  <span className="text-on-surface-variant">
+                                    Pathao {formatBDT(pDel)} + Ret {formatBDT(pRet)}
+                                    {pCod > 0 ? ` + 1% (${formatBDT(pCod)})` : ''}
+                                    {pCust > 0 ? ` − Customer ${formatBDT(pCust)}` : ''}
+                                    {pPkg > 0 ? ` + Pkg ${formatBDT(pPkg)}` : ''}
+                                  </span>
+                                  <span className={cx('font-bold tabular-nums', pLoss >= 0 ? 'text-error' : 'text-success')}>
+                                    {pLoss >= 0 ? `Actual Loss: ${formatBDT(pLoss)}` : `Net Surplus: +${formatBDT(Math.abs(pLoss))}`}
+                                  </span>
+                                </div>
+                              );
+                            })()}
+                          </div>
+                          {restoreStockSyncCheckbox}
+                        </>
+                      )}
                     </>
                   )}
                 </div>
@@ -2198,47 +2403,89 @@ export default function Orders() {
                           )}
 
                           <div className="space-y-2.5 border-t border-outline-variant pt-2.5">
-                            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                              <MoneyField
-                                id="partial-delivery-charge"
-                                label="Delivery charge"
-                                value={partialDeliveryCharge}
-                                min="0"
-                                onChange={setPartialDeliveryCharge}
-                              />
-                              <MoneyField
-                                id="partial-discount"
-                                label="Discount"
-                                value={partialDiscount}
-                                min="0"
-                                onChange={setPartialDiscount}
-                              />
-                            </div>
-                            {partialResolvedIsPartial && (
-                              <label className="flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-outline-variant px-3 text-xs font-medium text-on-surface">
-                                <input
-                                  type="checkbox"
-                                  checked={partialMarkPaid}
-                                  onChange={(e) => setPartialMarkPaid(e.target.checked)}
-                                  className="rounded border-outline-variant text-primary focus:ring-primary"
+                            {partialResolvedIsPartial ? (
+                              <>
+                                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                                  <MoneyField
+                                    id="partial-delivery-charge"
+                                    label="Delivery charge"
+                                    value={partialDeliveryCharge}
+                                    min="0"
+                                    onChange={setPartialDeliveryCharge}
+                                  />
+                                  <MoneyField
+                                    id="partial-discount"
+                                    label="Discount"
+                                    value={partialDiscount}
+                                    min="0"
+                                    onChange={setPartialDiscount}
+                                  />
+                                </div>
+                                <label className="flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-outline-variant px-3 text-xs font-medium text-on-surface">
+                                  <input
+                                    type="checkbox"
+                                    checked={partialMarkPaid}
+                                    onChange={(e) => setPartialMarkPaid(e.target.checked)}
+                                    className="rounded border-outline-variant text-primary focus:ring-primary"
+                                  />
+                                  <span>Mark payment as Paid</span>
+                                </label>
+                              </>
+                            ) : (
+                              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                                <MoneyField
+                                  id="partial-delivery-charge"
+                                  label="Customer paid fee"
+                                  value={partialDeliveryCharge}
+                                  min="0"
+                                  onChange={setPartialDeliveryCharge}
                                 />
-                                <span>Mark payment as Paid</span>
-                              </label>
+                                <MoneyField
+                                  id="partial-courier-fee"
+                                  label="Steadfast charge"
+                                  value={partialCourierDeliveryFee}
+                                  min="0"
+                                  onChange={setPartialCourierDeliveryFee}
+                                />
+                                <MoneyField
+                                  id="partial-pkg-cost"
+                                  label="Packaging cost"
+                                  value={partialPackagingCost}
+                                  min="0"
+                                  onChange={setPartialPackagingCost}
+                                />
+                              </div>
                             )}
                           </div>
 
-                          <div className="flex items-center justify-between rounded-lg bg-primary-soft/60 px-3 py-2 text-xs">
-                            <span className="text-on-surface-variant">
-                              {partialResolvedIsPartial
-                                ? `Kept: ${partialTotalKeptQty} pcs · MySQL Order keeps delivered items only`
-                                : 'Order products unchanged · Delivery charge saved to order expenses'}
-                            </span>
-                            {partialResolvedIsPartial && (
-                              <span className="font-bold tabular-nums text-on-surface">
-                                New Total: {formatBDT(partialPreviewGrandTotal)}
-                              </span>
-                            )}
-                          </div>
+                          {(() => {
+                            const sfCharge = Math.max(0, Number(partialCourierDeliveryFee) || 0);
+                            const sfPkg = Math.max(0, Number(partialPackagingCost) || 0);
+                            const sfCod = Math.round(Math.max(0, partialDeliveryChargeNum - sfCharge) * 0.01 * 100) / 100;
+                            const sfLoss = Math.round((sfCharge + sfCod - partialDeliveryChargeNum + sfPkg) * 100) / 100;
+                            return (
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-primary-soft/60 px-3 py-2 text-xs">
+                                <span className="text-on-surface-variant">
+                                  {partialResolvedIsPartial
+                                    ? `Kept: ${partialTotalKeptQty} pcs · MySQL Order keeps delivered items only`
+                                    : `Courier ${formatBDT(sfCharge)}${sfCod > 0 ? ` + 1% (${formatBDT(sfCod)})` : ''} − Customer ${formatBDT(partialDeliveryChargeNum)}${sfPkg > 0 ? ` + Pkg ${formatBDT(sfPkg)}` : ''}`}
+                                </span>
+                                {partialResolvedIsPartial ? (
+                                  <span className="font-bold tabular-nums text-on-surface">
+                                    New Total: {formatBDT(partialPreviewGrandTotal)}
+                                  </span>
+                                ) : sfLoss >= 0 ? (
+                                  <span className="font-bold tabular-nums text-error">
+                                    Actual Loss: {formatBDT(sfLoss)}
+                                  </span>
+                                ) : (
+                                  <span className="font-bold tabular-nums text-success">
+                                    Net Surplus: +{formatBDT(Math.abs(sfLoss))}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
 
                           {partialAlreadyRestored && (
                             <p className="text-[11px] text-on-surface-muted">
@@ -2478,35 +2725,170 @@ export default function Orders() {
 
             <div className="space-y-4 lg:col-span-4">
               <section className="rounded-xl border border-outline-variant p-4">
-                <h3 className="text-sm font-semibold text-on-surface">Courier & packaging costs</h3>
-                <p className="mb-4 mt-0.5 text-xs text-on-surface-variant">Recorded for this order and used in the P&L report.</p>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-on-surface">Courier & packaging costs</h3>
+                    <p className="mt-0.5 text-[11px] text-on-surface-variant">Actual courier deduction & P&L cost (editable for old orders).</p>
+                  </div>
+                </div>
+                <div className="mb-3 grid grid-cols-3 gap-1 rounded-lg bg-surface-container p-1">
+                  {(['steadfast', 'pathao', 'manual'] as const).map((prov) => (
+                    <button
+                      key={prov}
+                      type="button"
+                      onClick={() => handleExpenseProviderSwitch(prov)}
+                      className={cx(
+                        'rounded-md px-2 py-1 text-[11px] font-medium capitalize transition-colors',
+                        expenseProvider === prov
+                          ? 'bg-surface text-on-surface shadow-2xs'
+                          : 'text-on-surface-variant hover:text-on-surface'
+                      )}
+                    >
+                      {prov}
+                    </button>
+                  ))}
+                </div>
                 <div className="grid grid-cols-2 gap-3">
-                  <MoneyField id="c-fee" label="Delivery fee" value={courierFeeInput} onChange={setCourierFeeInput} />
+                  <MoneyField
+                    id="c-fee"
+                    label="Courier delivery"
+                    labelAction={
+                      expenseProvider === 'steadfast' && deliveryFeeNum !== courierFeeDefaults.steadfast_delivery_fee ? (
+                        <button
+                          type="button"
+                          onClick={() => handleCourierFeeInputChange(String(courierFeeDefaults.steadfast_delivery_fee))}
+                          className="text-[10px] font-semibold text-primary hover:underline"
+                        >
+                          ৳{courierFeeDefaults.steadfast_delivery_fee}
+                        </button>
+                      ) : expenseProvider === 'pathao' &&
+                        Number(previewOrder?.pathao_delivery_fee) > 0 &&
+                        deliveryFeeNum !== Number(previewOrder?.pathao_delivery_fee) ? (
+                        <button
+                          type="button"
+                          onClick={() => handleCourierFeeInputChange(String(Number(previewOrder.pathao_delivery_fee)))}
+                          className="text-[10px] font-semibold text-primary hover:underline"
+                        >
+                          API ৳{Number(previewOrder.pathao_delivery_fee)}
+                        </button>
+                      ) : null
+                    }
+                    value={courierFeeInput}
+                    onChange={handleCourierFeeInputChange}
+                  />
+                  <MoneyField id="c-ret" label="Return charge" value={returnFeeInput} onChange={setReturnFeeInput} />
+                  <MoneyField
+                    id="c-cod"
+                    label={`COD 1% ${codCommissionManual ? '(manual)' : '(auto)'}`}
+                    labelAction={
+                      codCommissionManual ? (
+                        <button
+                          type="button"
+                          onClick={() => setCodCommissionManual(false)}
+                          className="text-[10px] font-semibold text-primary hover:underline"
+                        >
+                          Auto
+                        </button>
+                      ) : null
+                    }
+                    value={codCommissionManual ? codCommissionInput : String(autoCodCommission)}
+                    onChange={(val) => {
+                      setCodCommissionManual(true);
+                      setCodCommissionInput(val);
+                    }}
+                  />
                   <MoneyField id="c-pack" label="Packaging" value={packagingCostInput} onChange={setPackagingCostInput} />
-                  <MoneyField id="c-ret" label="Return / COD penalty" value={returnFeeInput} onChange={setReturnFeeInput} />
-                  <MoneyField id="c-oth" label="Other cost" value={otherCostInput} onChange={setOtherCostInput} />
+                  {isPreviewReturned ? (
+                    <>
+                      <MoneyField
+                        id="c-cust-ret"
+                        label="Customer paid fee"
+                        value={customerPaidReturnFeeInput}
+                        onChange={setCustomerPaidReturnFeeInput}
+                      />
+                      <MoneyField id="c-oth" label="Other cost" value={otherCostInput} onChange={setOtherCostInput} />
+                    </>
+                  ) : (
+                    <div className="col-span-2">
+                      <MoneyField id="c-oth" label="Other cost" value={otherCostInput} onChange={setOtherCostInput} />
+                    </div>
+                  )}
                 </div>
               </section>
 
-              <section className="flex flex-col gap-4 rounded-xl border border-outline-variant p-4">
-                <h3 className="text-sm font-semibold text-on-surface">Order margin</h3>
-                <div className="divide-y divide-outline-variant">
-                  {!loadingItems && editableItems.length > 0 && (
-                    <KeyValue label="Items + delivery">
-                      <span className="tabular-nums text-xs text-on-surface-variant">
-                        {formatBDT(editedSubtotal)}{orderShippingTotal > 0 ? ` + ${formatBDT(orderShippingTotal)}` : ''}
+              <section className="flex flex-col gap-3 rounded-xl border border-outline-variant p-4">
+                <h3 className="text-sm font-semibold text-on-surface">
+                  {isPreviewReturned ? 'Return loss summary' : 'Courier payout & margin'}
+                </h3>
+                {isPreviewReturned ? (
+                  <>
+                    <div className="divide-y divide-outline-variant">
+                      <KeyValue
+                        label={
+                          expenseProvider === 'steadfast'
+                            ? `Courier charge (Steadfast ${formatBDT(deliveryFeeNum)})`
+                            : expenseProvider === 'pathao'
+                              ? `Courier charge (Pathao ${formatBDT(deliveryFeeNum)}${returnFeeNum > 0 ? ` + ${formatBDT(returnFeeNum)} ret` : ''})`
+                              : 'Courier + return charge'
+                        }
+                      >
+                        <span className="tabular-nums text-error">{formatBDT(deliveryFeeNum + returnFeeNum)}</span>
+                      </KeyValue>
+                      {effectiveCodCommission > 0 && (
+                        <KeyValue label="COD 1% commission">
+                          <span className="tabular-nums text-error">+ {formatBDT(effectiveCodCommission)}</span>
+                        </KeyValue>
+                      )}
+                      <KeyValue label={`Customer paid fee${orderShippingTotal > 0 ? ` (Order ${formatBDT(orderShippingTotal)})` : ''}`}>
+                        <span className="tabular-nums text-success">
+                          {customerPaidReturnFeeNum > 0 ? `− ${formatBDT(customerPaidReturnFeeNum)}` : formatBDT(0)}
+                        </span>
+                      </KeyValue>
+                      <KeyValue label="Courier net loss">
+                        <span className={cx('font-semibold tabular-nums', liveCourierReturnNetLoss >= 0 ? 'text-error' : 'text-success')}>
+                          {liveCourierReturnNetLoss >= 0 ? formatBDT(liveCourierReturnNetLoss) : `+${formatBDT(Math.abs(liveCourierReturnNetLoss))}`}
+                        </span>
+                      </KeyValue>
+                      <KeyValue label="Packaging & other">
+                        <span className="tabular-nums text-error">+ {formatBDT(packagingCostNum + otherCostNum)}</span>
+                      </KeyValue>
+                    </div>
+                    <div className={cx('mt-auto flex items-baseline justify-between gap-3 rounded-lg px-4 py-3', liveTotalReturnLoss >= 0 ? 'bg-error/10' : 'bg-success/10')}>
+                      <span className={cx('text-[13px] font-semibold', liveTotalReturnLoss >= 0 ? 'text-error' : 'text-success')}>
+                        {liveTotalReturnLoss >= 0 ? 'Total actual loss' : 'Net surplus'}
                       </span>
-                    </KeyValue>
-                  )}
-                  <KeyValue label="Order grand total"><span className="tabular-nums">{formatBDT(liveOrderGrandTotal)}</span></KeyValue>
-                  <KeyValue label="Courier & packaging"><span className="tabular-nums text-error">− {formatBDT(totalOrderExpenses)}</span></KeyValue>
-                </div>
-                <div className="mt-auto flex items-baseline justify-between gap-3 rounded-lg bg-primary-soft px-4 py-3">
-                  <span className="text-[13px] font-semibold text-on-primary-soft">Net before product cost</span>
-                  <span className="text-lg font-bold tabular-nums text-on-surface">
-                    {formatBDT(liveOrderGrandTotal - totalOrderExpenses)}
-                  </span>
-                </div>
+                      <span className={cx('text-lg font-bold tabular-nums', liveTotalReturnLoss >= 0 ? 'text-error' : 'text-success')}>
+                        {liveTotalReturnLoss >= 0 ? formatBDT(liveTotalReturnLoss) : `+${formatBDT(Math.abs(liveTotalReturnLoss))}`}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="divide-y divide-outline-variant">
+                      <KeyValue label="Order COD (grand total)">
+                        <span className="tabular-nums">{formatBDT(liveOrderGrandTotal)}</span>
+                      </KeyValue>
+                      <KeyValue label="Courier delivery">
+                        <span className="tabular-nums text-error">− {formatBDT(deliveryFeeNum)}</span>
+                      </KeyValue>
+                      <KeyValue label={`COD 1% (${expenseProvider})`}>
+                        <span className="tabular-nums text-error">− {formatBDT(effectiveCodCommission)}</span>
+                      </KeyValue>
+                      <KeyValue label="Net courier payout">
+                        <span className="font-semibold tabular-nums text-success">{formatBDT(liveNetPayout)}</span>
+                      </KeyValue>
+                      <KeyValue label="Packaging & other">
+                        <span className="tabular-nums text-error">− {formatBDT(packagingCostNum + otherCostNum)}</span>
+                      </KeyValue>
+                    </div>
+                    <div className="mt-auto flex items-baseline justify-between gap-3 rounded-lg bg-primary-soft px-4 py-3">
+                      <span className="text-[13px] font-semibold text-on-primary-soft">Net before product cost</span>
+                      <span className="text-lg font-bold tabular-nums text-on-surface">
+                        {formatBDT(liveOrderGrandTotal - totalOrderExpenses)}
+                      </span>
+                    </div>
+                  </>
+                )}
               </section>
             </div>
           </div>

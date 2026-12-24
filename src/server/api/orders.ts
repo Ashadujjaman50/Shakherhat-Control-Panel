@@ -1,6 +1,7 @@
 import express from 'express';
 import pool from '../db.js';
-import { getDb } from '../sqlite.js';
+import { getCourierFeeDefaults, getDb } from '../sqlite.js';
+import { calculateOrderFinance, computeAutoCodCommission, classifyOrderOutcome } from '../utils/courierFinance.js';
 import { buildUploadUrl, getCurrentDateTime, getLocalDateString, mergeDeliveryHistory, parseShippingJson } from '../utils/orderParsers.js';
 import { getSteadfastCredentials } from '../utils/steadfastConfig.js';
 import { getPathaoEnvConfig, pathaoRequest } from '../utils/pathaoClient.js';
@@ -824,6 +825,36 @@ router.post('/:id/send-pathao', async (req, res) => {
     await connection.commit();
     const verifiedOrder = await verifyDatabase(connection, order.id);
 
+    // Save Pathao store_id & delivery_fee in SQLite order_expenses so store origin (Savar/Ashuganj) is preserved
+    try {
+      const cfg = getPathaoEnvConfig();
+      const savedStoreId = String(requestedStoreId || cfg.storeId || '');
+      const db = getDb();
+      const feeDefaults = getCourierFeeDefaults(db);
+      const autoCod = computeAutoCodCommission({
+        provider: 'pathao',
+        outcome: 'active',
+        grandTotal: Number(order.grand_total) || 0,
+        deliveryFee,
+        customerPaidDeliveryFee: 0,
+        commissionPct: feeDefaults.cod_commission_pct,
+      });
+      db.prepare(`
+        INSERT INTO order_expenses (
+          order_id, courier_provider, delivery_fee, return_fee, cod_commission, cod_commission_manual,
+          customer_paid_delivery_fee, packaging_cost, other_cost, is_return_loss, is_manual, pathao_store_id, updated_at
+        )
+        VALUES (?, 'pathao', ?, 0, ?, 0, 0, ?, 0, 0, 0, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(order_id) DO UPDATE SET
+          courier_provider = 'pathao',
+          delivery_fee = CASE WHEN excluded.delivery_fee > 0 THEN excluded.delivery_fee ELSE order_expenses.delivery_fee END,
+          pathao_store_id = CASE WHEN excluded.pathao_store_id != '' THEN excluded.pathao_store_id ELSE order_expenses.pathao_store_id END,
+          updated_at = CURRENT_TIMESTAMP
+      `).run(String(order.id), deliveryFee, autoCod, feeDefaults.packaging_cost, savedStoreId);
+    } catch {
+      // Non-fatal SQLite expense seed error
+    }
+
     stampLatestExchangeCourierBooking(order.id, {
       provider: 'pathao',
       consignmentId: String(consignmentId || ''),
@@ -942,8 +973,71 @@ router.put('/:id/pathao-status', async (req, res) => {
       stockResult = await restoreOrderStockIfNeeded(connection, order.id);
     }
 
+    const returnRes = req.body.return_resolution;
+    const hasPathaoReturnRes =
+      mapped.delivery_status === 'cancelled' && returnRes && typeof returnRes === 'object';
+
+    if (hasPathaoReturnRes && returnRes.customer_paid_delivery_fee !== undefined && Number(returnRes.customer_paid_delivery_fee) > 0) {
+      await syncCancelledOrderShippingInMysql(connection, order, Math.max(0, Number(returnRes.customer_paid_delivery_fee) || 0), now);
+    }
+
     // COMMIT
     await connection.commit();
+
+    if (hasPathaoReturnRes) {
+      const db = getDb();
+      const feeDefaults = getCourierFeeDefaults(db);
+      const existingExp = db.prepare('SELECT * FROM order_expenses WHERE order_id = ?').get(String(order.id)) as any;
+      const pDelivery = Math.max(
+        0,
+        Number(returnRes.delivery_fee ?? pathaoResponseData?.delivery_fee ?? order.pathao_delivery_fee ?? existingExp?.delivery_fee) || 0
+      );
+      const pReturn = Math.max(
+        0,
+        returnRes.return_fee !== undefined && returnRes.return_fee !== null && String(returnRes.return_fee).trim() !== ''
+          ? Number(returnRes.return_fee) || 0
+          : pDelivery > 0 && pDelivery < 110
+            ? Math.round(pDelivery * 0.5 * 100) / 100
+            : Math.max(feeDefaults.pathao_return_fee, Math.round(pDelivery * 0.5 * 100) / 100)
+      );
+      const pCustomerPaid = Math.max(0, Number(returnRes.customer_paid_delivery_fee) || 0);
+      const pPackaging = Math.max(0, Number(returnRes.packaging_cost ?? existingExp?.packaging_cost) || 0);
+      const pCod = computeAutoCodCommission({
+        provider: 'pathao',
+        outcome: 'returned',
+        grandTotal: Number(order.grand_total) || 0,
+        deliveryFee: pDelivery,
+        customerPaidDeliveryFee: pCustomerPaid,
+        commissionPct: feeDefaults.cod_commission_pct,
+      });
+      db.prepare(`
+        INSERT INTO order_expenses (
+          order_id, courier_provider, delivery_fee, return_fee, cod_commission, cod_commission_manual,
+          customer_paid_delivery_fee, packaging_cost, other_cost, is_return_loss, is_manual, pathao_store_id, updated_at
+        )
+        VALUES (?, 'pathao', ?, ?, ?, 0, ?, ?, ?, 1, 1, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(order_id) DO UPDATE SET
+          courier_provider = 'pathao',
+          delivery_fee = excluded.delivery_fee,
+          return_fee = excluded.return_fee,
+          cod_commission = excluded.cod_commission,
+          cod_commission_manual = 0,
+          customer_paid_delivery_fee = excluded.customer_paid_delivery_fee,
+          packaging_cost = excluded.packaging_cost,
+          is_return_loss = 1,
+          is_manual = 1,
+          updated_at = CURRENT_TIMESTAMP
+      `).run(
+        String(order.id),
+        pDelivery,
+        pReturn,
+        pCod,
+        pCustomerPaid,
+        pPackaging,
+        Number(existingExp?.other_cost) || 0,
+        String(existingExp?.pathao_store_id || '')
+      );
+    }
 
     if (stockResult.restored) {
       recordStockRestoredEvent(order.id, stockResult.restoredItems, `Pathao sync (${mapped.pathao_status}) restored stock.`);
@@ -1996,6 +2090,9 @@ router.put('/:id/steadfast-status', async (req, res) => {
         );
         mapped.delivery_status = 'cancelled';
       }
+      if (hasDeliveryChargeOverride) {
+        await syncCancelledOrderShippingInMysql(connection, order, deliveryCharge, now);
+      }
       let stockResult = { restored: false, alreadyRestored: false, restoredItems: [] as { product_id: number; qty: number }[] };
       if (restoreStock) {
         stockResult = await restoreOrderStockIfNeeded(connection, order.id);
@@ -2010,21 +2107,56 @@ router.put('/:id/steadfast-status', async (req, res) => {
         );
       }
 
-      if (hasDeliveryChargeOverride) {
+      const hasCourierDeliveryOverride =
+        partialResolution.courier_delivery_fee !== undefined &&
+        partialResolution.courier_delivery_fee !== null &&
+        String(partialResolution.courier_delivery_fee).trim() !== '';
+      const hasPackagingOverride =
+        partialResolution.packaging_cost !== undefined &&
+        partialResolution.packaging_cost !== null &&
+        String(partialResolution.packaging_cost).trim() !== '';
+
+      if (hasDeliveryChargeOverride || hasCourierDeliveryOverride || hasPackagingOverride) {
         const existingExp = db.prepare('SELECT * FROM order_expenses WHERE order_id = ?').get(String(order.id)) as any;
+        const feeDefaults = getCourierFeeDefaults(db);
+        const courierDeliveryFee = hasCourierDeliveryOverride
+          ? Math.max(0, Number(partialResolution.courier_delivery_fee) || 0)
+          : existingExp && Number(existingExp.delivery_fee) > 0
+            ? Number(existingExp.delivery_fee)
+            : feeDefaults.steadfast_delivery_fee;
+        const packagingCostVal = hasPackagingOverride
+          ? Math.max(0, Number(partialResolution.packaging_cost) || 0)
+          : Number(existingExp?.packaging_cost) || 0;
+        const autoCod = computeAutoCodCommission({
+          provider: 'steadfast',
+          outcome: 'returned',
+          grandTotal: Number(order.grand_total) || 0,
+          deliveryFee: courierDeliveryFee,
+          customerPaidDeliveryFee: deliveryCharge,
+          commissionPct: feeDefaults.cod_commission_pct,
+        });
         db.prepare(`
-          INSERT INTO order_expenses (order_id, courier_provider, delivery_fee, return_fee, packaging_cost, other_cost, is_return_loss, updated_at)
-          VALUES (?, 'steadfast', ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
+          INSERT INTO order_expenses (
+            order_id, courier_provider, delivery_fee, return_fee, cod_commission, cod_commission_manual,
+            customer_paid_delivery_fee, packaging_cost, other_cost, is_return_loss, is_manual, updated_at
+          )
+          VALUES (?, 'steadfast', ?, ?, ?, 0, ?, ?, ?, 1, 1, CURRENT_TIMESTAMP)
           ON CONFLICT(order_id) DO UPDATE SET
             courier_provider = 'steadfast',
             delivery_fee = excluded.delivery_fee,
+            cod_commission = excluded.cod_commission,
+            customer_paid_delivery_fee = excluded.customer_paid_delivery_fee,
+            packaging_cost = excluded.packaging_cost,
             is_return_loss = 1,
+            is_manual = 1,
             updated_at = CURRENT_TIMESTAMP
         `).run(
           String(order.id),
-          deliveryCharge,
+          courierDeliveryFee,
           Number(existingExp?.return_fee) || 0,
-          Number(existingExp?.packaging_cost) || 0,
+          autoCod,
+          deliveryCharge,
+          packagingCostVal,
           Number(existingExp?.other_cost) || 0
         );
       }
@@ -2080,25 +2212,31 @@ router.get('/:id/expenses', async (req, res) => {
     const order = await fetchOrder(pool, req.params.id);
     const db = getDb();
     const row = db.prepare('SELECT * FROM order_expenses WHERE order_id = ?').get(String(order.id)) as any;
-    const def = db.prepare("SELECT default_packaging_cost FROM courier_configs WHERE provider = 'defaults'").get() as any;
+    const feeDefaults = getCourierFeeDefaults(db);
     const [shipRows]: any = await pool.query(
       'SELECT COALESCE(SUM(shipping_cost), 0) AS shipping_total FROM `order_details` WHERE `order_id` = ?',
       [order.id]
     );
     const shippingTotal = Number(shipRows?.[0]?.shipping_total) || 0;
-    const fallbackDeliveryFee = Number(order.pathao_delivery_fee) > 0 ? Number(order.pathao_delivery_fee) : shippingTotal;
+    const finance = calculateOrderFinance({ order, savedExp: row, defaults: feeDefaults });
 
     res.json({
       success: true,
       order_shipping_cost: shippingTotal,
-      expense: row || {
+      fee_defaults: feeDefaults,
+      finance,
+      expense: {
         order_id: String(order.id),
-        courier_provider: order.shipping_method || (order.pathao_consignment_id ? 'pathao' : order.steadfast_consignment_id ? 'steadfast' : 'manual'),
-        delivery_fee: fallbackDeliveryFee,
-        return_fee: 0,
-        packaging_cost: Number(def?.default_packaging_cost ?? 0),
-        other_cost: 0,
-        is_return_loss: ['cancelled', 'cancel'].includes(String(order.delivery_status).toLowerCase()) ? 1 : 0,
+        courier_provider: finance.provider,
+        delivery_fee: finance.delivery_fee,
+        return_fee: finance.return_fee,
+        cod_commission: finance.cod_commission,
+        cod_commission_manual: finance.cod_commission_manual ? 1 : 0,
+        customer_paid_delivery_fee: finance.customer_paid_delivery_fee,
+        packaging_cost: finance.packaging_cost,
+        other_cost: finance.other_cost,
+        is_return_loss: finance.outcome === 'returned' ? 1 : 0,
+        is_manual: finance.is_manual_saved ? 1 : 0,
       },
     });
   } catch (err: any) {
@@ -2106,42 +2244,137 @@ router.get('/:id/expenses', async (req, res) => {
   }
 });
 
+async function syncCancelledOrderShippingInMysql(connection: any, order: any, newDeliveryFee: number, now: string) {
+  const deliveryFee = Math.max(0, Math.round((Number(newDeliveryFee) || 0) * 100) / 100);
+  const [detailRows]: any = await connection.query(
+    'SELECT `id`, `price`, `tax`, `coupon_discount`, `shipping_cost` FROM `order_details` WHERE `order_id` = ? ORDER BY `id` ASC',
+    [order.id]
+  );
+  if (!Array.isArray(detailRows) || detailRows.length === 0) {
+    return;
+  }
+
+  let itemsPrice = 0;
+  let totalTax = 0;
+  let itemDiscountSum = 0;
+  for (let idx = 0; idx < detailRows.length; idx++) {
+    const row = detailRows[idx];
+    const rowShipping = idx === 0 ? deliveryFee : 0;
+    itemsPrice += Number(row.price) || 0;
+    totalTax += Number(row.tax) || 0;
+    itemDiscountSum += Number(row.coupon_discount) || 0;
+    await connection.query(
+      'UPDATE `order_details` SET `shipping_cost` = ?, `updated_at` = ? WHERE `id` = ? AND `order_id` = ?',
+      [rowShipping, now, row.id, order.id]
+    );
+  }
+
+  const orderDiscount = Number(order.coupon_discount) || 0;
+  const effectiveDiscount =
+    orderDiscount > 0 && itemDiscountSum > 0
+      ? Math.max(orderDiscount, itemDiscountSum)
+      : orderDiscount + itemDiscountSum;
+  const newGrandTotal = Math.max(0, Math.round((itemsPrice + deliveryFee + totalTax - effectiveDiscount) * 100) / 100);
+
+  await updateDatabase(connection, order.id, { grand_total: newGrandTotal });
+}
+
 router.put('/:id/expenses', async (req, res) => {
   try {
     const order = await fetchOrder(pool, req.params.id);
     const db = getDb();
+    const feeDefaults = getCourierFeeDefaults(db);
     const {
       courier_provider = order.shipping_method || 'manual',
       delivery_fee = 0,
       return_fee = 0,
+      cod_commission,
+      cod_commission_manual = false,
+      customer_paid_delivery_fee = 0,
       packaging_cost = 0,
       other_cost = 0,
       is_return_loss = 0,
+      sync_customer_shipping_to_mysql = false,
     } = req.body;
 
+    const providerNorm: 'pathao' | 'steadfast' | 'manual' =
+      String(courier_provider).toLowerCase() === 'pathao'
+        ? 'pathao'
+        : String(courier_provider).toLowerCase() === 'steadfast'
+          ? 'steadfast'
+          : 'manual';
+    const outcome = classifyOrderOutcome(order);
+    const deliveryFeeNum = Math.max(0, Number(delivery_fee) || 0);
+    const returnFeeNum = Math.max(0, Number(return_fee) || 0);
+    const customerPaidNum = Math.max(0, Number(customer_paid_delivery_fee) || 0);
+    const isCodManual = Boolean(cod_commission_manual);
+    const codCommissionNum = isCodManual
+      ? Math.max(0, Number(cod_commission) || 0)
+      : computeAutoCodCommission({
+          provider: providerNorm,
+          outcome,
+          grandTotal: Number(order.grand_total) || 0,
+          deliveryFee: deliveryFeeNum,
+          customerPaidDeliveryFee: customerPaidNum,
+          commissionPct: feeDefaults.cod_commission_pct,
+        });
+    const isCancelled = outcome === 'returned';
+
     db.prepare(`
-      INSERT INTO order_expenses (order_id, courier_provider, delivery_fee, return_fee, packaging_cost, other_cost, is_return_loss, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      INSERT INTO order_expenses (
+        order_id, courier_provider, delivery_fee, return_fee, cod_commission, cod_commission_manual,
+        customer_paid_delivery_fee, packaging_cost, other_cost, is_return_loss, is_manual, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
       ON CONFLICT(order_id) DO UPDATE SET
         courier_provider = excluded.courier_provider,
         delivery_fee = excluded.delivery_fee,
         return_fee = excluded.return_fee,
+        cod_commission = excluded.cod_commission,
+        cod_commission_manual = excluded.cod_commission_manual,
+        customer_paid_delivery_fee = excluded.customer_paid_delivery_fee,
         packaging_cost = excluded.packaging_cost,
         other_cost = excluded.other_cost,
         is_return_loss = excluded.is_return_loss,
+        is_manual = 1,
         updated_at = CURRENT_TIMESTAMP
     `).run(
       String(order.id),
-      String(courier_provider),
-      Number(delivery_fee) || 0,
-      Number(return_fee) || 0,
-      Number(packaging_cost) || 0,
-      Number(other_cost) || 0,
-      is_return_loss ? 1 : 0
+      providerNorm,
+      deliveryFeeNum,
+      returnFeeNum,
+      codCommissionNum,
+      isCodManual ? 1 : 0,
+      customerPaidNum,
+      Math.max(0, Number(packaging_cost) || 0),
+      Math.max(0, Number(other_cost) || 0),
+      is_return_loss || isCancelled ? 1 : 0
     );
 
+    let updatedOrder: any = null;
+    if (isCancelled && sync_customer_shipping_to_mysql) {
+      const connection = await pool.getConnection();
+      try {
+        await connection.beginTransaction();
+        await syncCancelledOrderShippingInMysql(connection, order, customerPaidNum, getCurrentDateTime());
+        await connection.commit();
+        updatedOrder = await verifyDatabase(connection, order.id);
+      } catch (mysqlErr) {
+        await connection.rollback();
+        throw mysqlErr;
+      } finally {
+        connection.release();
+      }
+    }
+
     const saved = db.prepare('SELECT * FROM order_expenses WHERE order_id = ?').get(String(order.id));
-    res.json({ success: true, expense: saved });
+    const finance = calculateOrderFinance({ order: updatedOrder || order, savedExp: saved, defaults: feeDefaults });
+    res.json({
+      success: true,
+      expense: saved,
+      finance,
+      ...(updatedOrder ? { order: updatedOrder, order_shipping_cost: customerPaidNum } : {}),
+    });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }

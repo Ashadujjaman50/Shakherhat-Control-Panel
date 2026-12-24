@@ -5,29 +5,39 @@ import Icon from './Icon.js';
 export function MoneyField({
   id,
   label,
+  labelAction,
   value,
   onChange,
   required,
   min,
+  step = 'any',
 }: {
   id: string;
   label: string;
+  labelAction?: React.ReactNode;
   value: string;
   onChange: (v: string) => void;
   required?: boolean;
   min?: string;
+  step?: string;
 }) {
   return (
     <div>
-      <label className="ui-label" htmlFor={id}>
-        {label}
-      </label>
+      {label && (
+        <div className="mb-1.5 flex items-center justify-between gap-2">
+          <label className="ui-label !mb-0" htmlFor={id}>
+            {label}
+          </label>
+          {labelAction}
+        </div>
+      )}
       <div className="relative">
         <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-on-surface-muted">৳</span>
         <input
           id={id}
           type="number"
           inputMode="decimal"
+          step={step}
           required={required}
           min={min}
           value={value}
